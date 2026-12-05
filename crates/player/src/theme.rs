@@ -179,6 +179,9 @@ fn visuals(theme: Theme) -> Visuals {
         Theme::Dark => Visuals::dark(),
         Theme::Light => Visuals::light(),
     };
+    // The pointing hand over egui's own buttons (the project's widgets use
+    // `widgets::hand_on_hover`); egui gives no hover to disabled ones, so they keep the arrow.
+    visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
     visuals.panel_fill = palette.background;
     visuals.window_fill = palette.raised;
     visuals.window_stroke = Stroke::new(1.0, palette.separator);

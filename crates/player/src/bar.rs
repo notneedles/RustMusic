@@ -229,9 +229,8 @@ impl PlayerApp {
         let open_area = Rect::from_min_max(block.min, pos2(block.right(), hit.top()));
         let response = ui.interact(open_area, Id::unique("now-playing"), Sense::click());
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
-        let response = response
-            .on_hover_text("Show the album")
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let response = response.on_hover_text("Show the album");
+        widgets::hand_on_hover(&response);
 
         let duration = self
             .playback
@@ -245,6 +244,10 @@ impl PlayerApp {
             Sense::hover()
         };
         let seek = ui.interact(hit, Id::unique("seek"), sense);
+        // A click jumps to the place clicked.
+        if can_seek {
+            widgets::hand_on_hover(&seek);
+        }
         let mut value = self.seek_drag.unwrap_or(position);
         let mut target = None;
         if can_seek {
@@ -493,7 +496,8 @@ impl PlayerApp {
                                         .size(12.5)
                                         .color(palette.accent_text),
                                 )
-                                .frame(false);
+                                // A soft background under the pointer, none otherwise.
+                                .frame_when_inactive(false);
                                 if ui
                                     .add(button)
                                     .on_hover_text("Remove every track after the current one")
@@ -632,10 +636,12 @@ impl PlayerApp {
         let remove_label = format!("Remove {} from the queue", track.title);
         remove.widget_info(|| WidgetInfo::labeled(Role::Button, true, &remove_label));
         let remove = remove.on_hover_text("Remove from the queue");
+        widgets::hand_on_hover(&remove);
         let more = ui.interact(more_rect, id.with("more"), Sense::click());
         let more_label = format!("Queue options for {}", track.title);
         more.widget_info(|| WidgetInfo::labeled(Role::Button, true, &more_label));
         let more = more.on_hover_text("More");
+        widgets::hand_on_hover(&more);
 
         let menu = |ui: &mut Ui| {
             let mut chosen = None;

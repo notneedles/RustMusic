@@ -699,6 +699,7 @@ impl PlayerApp {
         let id = Id::unique(("shelf-card", &album.id));
         let response = ui.interact(rect, id, Sense::click());
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &album.name));
+        widgets::hand_on_hover(&response);
         let cover_rect = Rect::from_min_size(
             pos2(rect.left(), rect.bottom() - rect.width()),
             Vec2::splat(rect.width()),
@@ -789,6 +790,7 @@ impl PlayerApp {
                             ui.allocate_exact_size(vec2(size, size + 34.0), Sense::click());
                         response
                             .widget_info(|| WidgetInfo::labeled(Role::Button, true, &artist.name));
+                        widgets::hand_on_hover(&response);
                         if response.clicked() {
                             open = Some(artist.id.clone());
                         }
@@ -896,6 +898,7 @@ impl PlayerApp {
         let id = Id::unique(("album-card", &album.id));
         let response = ui.interact(rect, id, Sense::click());
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &album.name));
+        widgets::hand_on_hover(&response);
         let cover_rect = Rect::from_min_size(rect.min, Vec2::splat(rect.width()));
         let play = play_button(ui, cover_rect, id, &album.name);
         if !ui.is_rect_visible(rect) {
@@ -1171,6 +1174,7 @@ impl PlayerApp {
         let more = ui.interact(more_rect, id.with("more"), Sense::click());
         let more_label = format!("More options for {}", track.title);
         more.widget_info(|| WidgetInfo::labeled(Role::Button, true, &more_label));
+        widgets::hand_on_hover(&more);
         let more = more.on_hover_text("More");
 
         // Its menu, also opened by a right click on the row.
@@ -1439,6 +1443,7 @@ impl PlayerApp {
             let label = format!("Sort by {}", column.label().to_lowercase());
             let response = ui.interact(rect, Id::unique(("sort", column.label())), Sense::click());
             response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+            widgets::hand_on_hover(&response);
             let active = self.track_sort.column == column;
             let colour = if active || response.hovered() {
                 palette.text
@@ -1571,6 +1576,7 @@ impl PlayerApp {
             Sense::click(),
         );
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &artist.name));
+        widgets::hand_on_hover(&response);
         if ui.is_rect_visible(rect) {
             let picture = Rect::from_min_size(rect.min, Vec2::splat(rect.width()));
             self.paint_artist_picture(
@@ -1614,6 +1620,8 @@ impl PlayerApp {
             &artist.name,
             false,
         );
+        // One click opens the artist (unlike a track row, where one click only selects).
+        widgets::hand_on_hover(&response);
         if ui.is_rect_visible(rect) {
             let picture = Rect::from_center_size(
                 pos2(rect.left() + 30.0, rect.center().y),
@@ -2322,6 +2330,7 @@ fn play_button(ui: &Ui, cover: Rect, card: Id, name: &str) -> Response {
     let play = ui.interact(rect, card.with("play"), Sense::click());
     let label = format!("Play {name}");
     play.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+    widgets::hand_on_hover(&play);
     play
 }
 
@@ -2393,6 +2402,7 @@ fn nav_item(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Response {
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), NAV_ROW_HEIGHT), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    widgets::hand_on_hover(&response);
     let painter = ui.painter();
     if selected {
         painter.rect_filled(rect, CornerRadius::same(8), palette.selected);
@@ -2431,8 +2441,24 @@ fn show_library_status(ui: &mut Ui, app: &PlayerApp, palette: &Palette) -> bool 
             let text = count(skipped, "file could not be read", "files could not be read");
             let response = ui.horizontal(|ui| {
                 ui.add_space(12.0);
-                ui.add(egui::Label::new(small(text).underline()).sense(Sense::click()))
-                    .on_hover_text("Show the files that could not be read")
+                // Brighter under the pointer (known from the last frame: the text is laid out
+                // before this frame's hover is known).
+                let id = ui.next_auto_id();
+                let hovered = ui
+                    .ctx()
+                    .read_response(id)
+                    .is_some_and(|last| last.hovered());
+                let colour = if hovered {
+                    palette.text
+                } else {
+                    palette.weak_text
+                };
+                let text = RichText::new(text).size(12.0).color(colour).underline();
+                let link = ui
+                    .add(egui::Label::new(text).sense(Sense::click()))
+                    .on_hover_text("Show the files that could not be read");
+                widgets::hand_on_hover(&link);
+                link
             });
             clicked = response.inner.clicked();
         }

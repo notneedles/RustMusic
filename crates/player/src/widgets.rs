@@ -313,6 +313,16 @@ pub enum IconLook {
     On,
 }
 
+/// The rule for the mouse cursor: everything that acts on one click shows the pointing hand
+/// while the pointer is over it. Every clickable widget of this project calls this (egui's own
+/// buttons get the same from `Visuals::interact_cursor`, set in [`crate::theme`]). egui reports
+/// no hover for a disabled widget, so a disabled one keeps the arrow.
+pub fn hand_on_hover(response: &Response) {
+    if response.hovered() {
+        response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+}
+
 /// A borderless button showing `icon`, named `label` for screen readers and tests, with `label`
 /// as its tooltip.
 pub fn icon_button(ui: &mut Ui, icon: Icon, label: &str, size: f32, look: IconLook) -> Response {
@@ -342,7 +352,7 @@ pub fn icon_button_scaled(
             IconLook::Plain if hovered => palette.text,
             IconLook::Plain => palette.weak_text,
         };
-        if hovered && look == IconLook::Plain {
+        if hovered && matches!(look, IconLook::Plain | IconLook::On) {
             painter.circle_filled(rect.center(), size / 2.0, palette.hover);
         }
         let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(size * scale));
@@ -355,6 +365,7 @@ pub fn icon_button_scaled(
             );
         }
     }
+    hand_on_hover(&response);
     response.on_hover_text(label)
 }
 
@@ -409,6 +420,7 @@ pub fn pill_button(
             colour,
         );
     }
+    hand_on_hover(&response);
     response
 }
 
@@ -522,6 +534,7 @@ pub fn row(ui: &mut Ui, height: f32, label: &str, selected: bool) -> (Rect, Resp
             ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
         }
     }
+    hand_on_hover(&response);
     (rect, response)
 }
 
@@ -590,6 +603,7 @@ pub fn menu_item(ui: &mut Ui, text: &str) -> Response {
             palette.text,
         );
     }
+    hand_on_hover(&response);
     response
 }
 
@@ -645,10 +659,9 @@ pub fn section_heading(ui: &mut Ui, text: &str, link: Option<&str>) -> Response 
         }
     }
     if opens {
-        response.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        response
+        hand_on_hover(&response);
     }
+    response
 }
 
 /// A thin rounded progress line with a knob that shows on hover or drag. `value` is changed
@@ -704,6 +717,10 @@ pub fn thin_slider(
             painter.circle_filled(pos2(filled.right(), track.center().y), 6.0, palette.text);
         }
     }
+    // A click jumps to the place clicked.
+    if enabled {
+        hand_on_hover(&response);
+    }
     response
 }
 
@@ -730,10 +747,12 @@ pub fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
         );
         let track =
             Rect::from_center_size(pos2(rect.right() - 26.0, rect.center().y), vec2(50.0, 30.0));
-        let fill = if state {
-            palette.accent
-        } else {
-            palette.raised2
+        // Brighter under the pointer, as the pill buttons.
+        let fill = match (state, response.hovered()) {
+            (true, false) => palette.accent,
+            (true, true) => palette.accent.gamma_multiply(1.12),
+            (false, false) => palette.raised2,
+            (false, true) => palette.raised2.gamma_multiply(1.25),
         };
         painter.rect_filled(track, CornerRadius::same(15), fill);
         let knob_x = if state {
@@ -743,6 +762,7 @@ pub fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
         };
         painter.circle_filled(pos2(knob_x, track.center().y), 12.5, Color32::WHITE);
     }
+    hand_on_hover(&response);
     response
 }
 
@@ -773,6 +793,12 @@ pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, options: &[(T, &str)], chosen
                 Color32::WHITE
             };
             painter.rect_filled(cell, CornerRadius::same(7), fill);
+        } else if response.hovered() {
+            painter.rect_filled(cell, CornerRadius::same(7), palette.hover);
+        }
+        // The chosen segment does nothing when clicked again.
+        if !selected {
+            hand_on_hover(&response);
         }
         painter.text(
             cell.center(),

@@ -1437,3 +1437,153 @@ fn the_queue_panel_fills_the_right_side_of_the_window() {
     harness.run_ok();
     assert!(harness.state().queue_rect().is_none());
 }
+
+/// The cursor egui asks for with the pointer at `pos`.
+fn cursor_at(harness: &mut Harness<'_, PlayerApp>, pos: egui::Pos2) -> egui::CursorIcon {
+    harness.hover_at(pos);
+    harness.step();
+    harness.run_ok();
+    harness.output().platform_output.cursor_icon
+}
+
+/// The cursor over the node with this role and label (scrolled into view first).
+fn cursor_over(harness: &mut Harness<'_, PlayerApp>, role: Role, label: &str) -> egui::CursorIcon {
+    harness.get_by_role_and_label(role, label).scroll_to_me();
+    harness.run_ok();
+    let centre = harness.get_by_role_and_label(role, label).rect().center();
+    cursor_at(harness, centre)
+}
+
+const HAND: egui::CursorIcon = egui::CursorIcon::PointingHand;
+const ARROW: egui::CursorIcon = egui::CursorIcon::Default;
+
+#[test]
+fn the_cursor_is_a_hand_over_what_acts_on_one_click() {
+    let (_fixture, mut harness, _log) = loaded();
+    // A sidebar row, a section title that opens a page, and the page background.
+    assert_eq!(
+        cursor_over(&mut harness, Role::Button, "Albums"),
+        HAND,
+        "sidebar row"
+    );
+    assert_eq!(
+        cursor_over(&mut harness, Role::Button, "Show all recently added albums"),
+        HAND,
+        "section title"
+    );
+    let sidebar = harness.state().sidebar_rect().unwrap();
+    let background = egui::pos2(sidebar.right() + 600.0, 46.0);
+    assert_eq!(
+        cursor_at(&mut harness, background),
+        ARROW,
+        "page background"
+    );
+
+    // An album card; then on the album page a track row's body (one click only selects it),
+    // its three dots, and a row of the menu they open.
+    open_page(&mut harness, "Albums");
+    assert_eq!(
+        cursor_over(&mut harness, Role::Button, "Northern Lights"),
+        HAND,
+        "album card"
+    );
+    button(&harness, "Northern Lights").click();
+    harness.run_ok();
+    assert_eq!(
+        cursor_over(&mut harness, Role::Button, "Glass Harbour"),
+        ARROW,
+        "track row body"
+    );
+    assert_eq!(
+        cursor_over(&mut harness, Role::Button, "More options for Glass Harbour"),
+        HAND,
+        "three dots"
+    );
+    button(&harness, "More options for Glass Harbour").click();
+    harness.run_ok();
+    assert_eq!(
+        cursor_over(&mut harness, Role::Button, "Play Next"),
+        HAND,
+        "menu row"
+    );
+    harness.key_press(egui::Key::Escape);
+    harness.run_ok();
+
+    // The floating player while music plays: an icon button, play/pause and the seek bar.
+    button(&harness, "Play album").click();
+    harness.run_ok();
+    wait_for(&mut harness, "playback", |app| {
+        app.playback().current().is_some()
+    });
+    assert_eq!(
+        cursor_over(&mut harness, Role::Button, "Pause"),
+        HAND,
+        "play/pause"
+    );
+    assert_eq!(
+        cursor_over(&mut harness, Role::Slider, "Seek"),
+        HAND,
+        "seek bar"
+    );
+    assert_eq!(
+        cursor_over(&mut harness, Role::Button, "Show the queue"),
+        HAND,
+        "icon button"
+    );
+    // The queue's remove cross.
+    button(&harness, "Show the queue").click();
+    harness.run_ok();
+    assert_eq!(
+        cursor_over(
+            &mut harness,
+            Role::Button,
+            "Remove Snowfield from the queue"
+        ),
+        HAND,
+        "remove cross"
+    );
+    button(&harness, "Hide the queue").click();
+    harness.run_ok();
+
+    // Settings: a text button, a switch, and a disabled button (the arrow).
+    open_page(&mut harness, "Settings");
+    assert_eq!(
+        cursor_over(&mut harness, Role::Button, "Change folder…"),
+        HAND,
+        "text button"
+    );
+    assert_eq!(
+        cursor_over(
+            &mut harness,
+            Role::CheckBox,
+            "Scan automatically when files change"
+        ),
+        HAND,
+        "switch"
+    );
+    send_update(&mut harness, UpdateEvent::Progress(Progress::Looking));
+    assert!(is_disabled(&harness, "Check now"));
+    assert_eq!(
+        cursor_over(&mut harness, Role::Button, "Check now"),
+        ARROW,
+        "disabled button"
+    );
+
+    // The "installed" notice's button.
+    send_update(&mut harness, installed_9_9_9());
+    open_page(&mut harness, "Home");
+    assert_eq!(
+        cursor_over(&mut harness, Role::Button, "Restart now"),
+        HAND,
+        "notice button"
+    );
+
+    // The search field keeps the text cursor.
+    open_page(&mut harness, "Search");
+    let field = harness.get_by_role(Role::TextInput).rect().center();
+    assert_eq!(
+        cursor_at(&mut harness, field),
+        egui::CursorIcon::Text,
+        "search field"
+    );
+}
