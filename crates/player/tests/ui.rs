@@ -751,9 +751,14 @@ fn a_new_file_shows_up_without_pressing_rescan() {
     .unwrap();
     wait_for(&mut harness, "the new track", |app| {
         !app.is_scanning()
-            && app
-                .library()
-                .is_some_and(|loaded| loaded.library.tracks.len() == before + 1)
+            && app.library().is_some_and(|loaded| {
+                loaded.library.tracks.len() == before + 1
+                    && loaded
+                        .library
+                        .tracks
+                        .iter()
+                        .any(|track| track.title == "Fresh Paint")
+            })
     });
     let app = harness.state();
     assert_eq!(app.page(), &page, "still on the album page");
