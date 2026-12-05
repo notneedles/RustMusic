@@ -361,7 +361,7 @@ impl Worker {
         self.enabled = on;
         if on {
             self.next_attempt = Instant::now();
-            self.pacer.resend(self.wanted.clone(), Instant::now());
+            self.queue_wanted(Instant::now());
             self.set_status(PresenceStatus::NotRunning);
         } else {
             self.close();
@@ -375,7 +375,7 @@ impl Worker {
             Some(connection) => {
                 self.connection = Some(connection);
                 // What is wanted now is sent as soon as allowed.
-                self.pacer.resend(self.wanted.clone(), now);
+                self.queue_wanted(now);
                 self.set_status(PresenceStatus::Connected);
             }
             None => {
@@ -394,8 +394,17 @@ impl Worker {
         self.connection = None;
         // Try again soon: Discord may have restarted.
         self.next_attempt = now + self.timing.retry.min(Duration::from_secs(2));
-        self.pacer.resend(self.wanted.clone(), now);
+        self.queue_wanted(now);
         self.set_status(PresenceStatus::NotRunning);
+    }
+
+    /// Nothing is known to be shown on a new connection: what is wanted now is sent as soon as
+    /// allowed; when nothing is wanted, nothing is sent (there is nothing to clear).
+    fn queue_wanted(&mut self, now: Instant) {
+        match self.wanted.clone() {
+            Some(activity) => self.pacer.resend(Some(activity), now),
+            None => self.pacer.reset(),
+        }
     }
 
     /// Clears the activity and closes the connection (best effort).
