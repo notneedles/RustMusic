@@ -187,6 +187,8 @@ struct Tags<'a> {
     year: Option<&'a str>,
     genre: Option<&'a str>,
     picture: Option<&'a [u8]>,
+    /// MIME type declared for the picture (PNG when not given).
+    picture_mime: Option<&'a str>,
 }
 
 impl Tags<'_> {
@@ -272,7 +274,7 @@ fn write_audio(path: &Path, audio: Vec<u8>, tag_type: TagType, tags: Tags<'_>) {
         tag.push_picture(
             Picture::unchecked(picture.to_vec())
                 .pic_type(PictureType::CoverFront)
-                .mime_type(MimeType::Png)
+                .mime_type(tags.picture_mime.map_or(MimeType::Png, MimeType::from_str))
                 .build(),
         );
     }
@@ -317,6 +319,7 @@ fn standard_library(root: &Path) {
             year: Some("2001"),
             genre: Some("House"),
             picture: Some(PNG),
+            picture_mime: None,
         },
     );
     write_wav(
@@ -460,6 +463,11 @@ async fn mount_release_group_search(app: &TestApp, answer: Value) {
 
 /// The Cover Art Archive redirects to the image, as the real one does.
 async fn mount_cover_art(app: &TestApp) {
+    mount_cover_art_with(app, "image/jpeg", REMOTE_JPEG).await;
+}
+
+/// The Cover Art Archive answering `body` with `content_type` after its redirect.
+async fn mount_cover_art_with(app: &TestApp, content_type: &str, body: &[u8]) {
     Mock::given(method("GET"))
         .and(path(format!(
             "/caa/release-group/{RELEASE_GROUP}/front-500"
@@ -474,8 +482,8 @@ async fn mount_cover_art(app: &TestApp) {
         .and(path("/images/front.jpg"))
         .respond_with(
             ResponseTemplate::new(200)
-                .insert_header("content-type", "image/jpeg")
-                .set_body_bytes(REMOTE_JPEG),
+                .insert_header("content-type", content_type)
+                .set_body_bytes(body),
         )
         .mount(&app.mock)
         .await;
@@ -1151,6 +1159,117 @@ async fn a_503_from_musicbrainz_is_not_retried() {
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert_eq!(body, json!({ "message": "online lookup unavailable" }));
     assert_eq!(app.requests().await.len(), 1, "no retry loop");
+}
+
+/// Active content dressed up as a picture.
+const SVG: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>";
+
+#[tokio::test]
+async fn only_real_images_are_served_as_covers() {
+    let app = TestApp::start().await;
+    let root = app.root();
+    let svg_picture = Tags {
+        title: Some("Song"),
+        picture: Some(SVG),
+        picture_mime: Some("image/svg+xml"),
+        ..Tags::default()
+    };
+    // An SVG picture is skipped; the folder image comes instead.
+    write_mp3(&root.join("with folder image/1.mp3"), svg_picture);
+    std::fs::write(root.join("with folder image/cover.png"), PNG).expect("write image");
+    // An SVG picture and nothing else: no cover.
+    write_mp3(&root.join("nothing else/1.mp3"), svg_picture);
+    // A JPEG declared as something else is served as what it is.
+    write_mp3(
+        &root.join("mislabeled/1.mp3"),
+        Tags {
+            title: Some("Song"),
+            picture: Some(JPEG),
+            picture_mime: Some("image/svg+xml"),
+            ..Tags::default()
+        },
+    );
+
+    let app = &app;
+    let cover = move |relative: &str| {
+        let file = path_in(app, relative);
+        async move {
+            app.get_bytes("/cover", &[("path", file.as_str())], &[])
+                .await
+        }
+    };
+    let (status, headers, body) = cover("with folder image/1.mp3").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "image/png");
+    assert_eq!(body, PNG);
+
+    let (status, _, body) = cover("nothing else/1.mp3").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(!String::from_utf8_lossy(&body).contains("<svg"));
+
+    let (status, headers, body) = cover("mislabeled/1.mp3").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "image/jpeg");
+    assert_eq!(body, JPEG);
+    assert!(app.requests().await.is_empty());
+}
+
+#[tokio::test]
+async fn online_covers_that_are_not_images_are_404() {
+    for (content_type, body) in [
+        ("image/svg+xml", SVG),
+        ("image/jpeg", b"this is not an image".as_slice()),
+    ] {
+        let app = TestApp::start().await;
+        online_library(app.root());
+        mount_release_group_search(
+            &app,
+            release_group_answer(&[(RELEASE_GROUP, "Moon Safari", "Air")]),
+        )
+        .await;
+        mount_cover_art_with(&app, content_type, body).await;
+
+        let file = path_in(&app, "Moon Safari/1.wav");
+        let (status, body) = app.get("/cover", &[("path", file.as_str())]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{content_type}");
+        assert_eq!(body, json!({ "message": "no cover image" }));
+        assert_eq!(app.requests().await.len(), 3, "search, redirect, image");
+    }
+}
+
+#[tokio::test]
+async fn every_answer_forbids_content_sniffing() {
+    let app = TestApp::start().await;
+    standard_library(app.root());
+    let mp3 = path_in(&app, "Daft Punk/Discovery/01.mp3");
+    let wav = path_in(&app, "Daft Punk/Discovery/03.wav");
+    let answers = [
+        app.get_bytes("/health", &[], &[]).await,
+        app.get_bytes("/cover", &[("path", mp3.as_str())], &[])
+            .await,
+        app.get_bytes("/cover", &[("path", wav.as_str())], &[])
+            .await,
+        app.get_bytes("/stream", &[("path", mp3.as_str())], &[])
+            .await,
+        app.get_bytes(
+            "/stream",
+            &[("path", mp3.as_str())],
+            &[("range", "bytes=0-3")],
+        )
+        .await,
+        app.get_bytes("/nope", &[], &[]).await,
+        app.get_bytes("/tracks", &[], &[]).await,
+        app.get_bytes("/health", &[], &[("host", "evil.example")])
+            .await,
+    ];
+    let statuses: Vec<u16> = answers
+        .iter()
+        .map(|(status, _, _)| status.as_u16())
+        .collect();
+    assert_eq!(statuses, [200, 200, 200, 200, 206, 404, 400, 403]);
+    for (status, headers, _) in &answers {
+        assert_eq!(headers["x-content-type-options"], "nosniff", "{status}");
+    }
 }
 
 #[tokio::test]

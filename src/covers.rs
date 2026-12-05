@@ -92,16 +92,22 @@ pub fn sniff_image_type(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// Chooses the picture to show: the front cover, or else the first picture.
-fn choose_picture<'a>(pictures: impl Iterator<Item = &'a Picture> + Clone) -> Option<&'a Picture> {
-    let mut usable = pictures.filter(|picture| !picture.data().is_empty());
-    usable
+/// Chooses the picture to show and its content type: the first front cover whose bytes are a
+/// recognised image, or else the first other picture whose bytes are. The type declared in the
+/// file is ignored, so only real JPEG, PNG, GIF, WebP or BMP images are ever served.
+fn choose_picture<'a>(
+    pictures: impl Iterator<Item = &'a Picture> + Clone,
+) -> Option<(&'a Picture, &'static str)> {
+    let mut images =
+        pictures.filter_map(|picture| sniff_image_type(picture.data()).map(|kind| (picture, kind)));
+    images
         .clone()
-        .find(|picture| picture.pic_type() == PictureType::CoverFront)
-        .or_else(|| usable.next())
+        .find(|(picture, _)| picture.pic_type() == PictureType::CoverFront)
+        .or_else(|| images.next())
 }
 
-/// The picture embedded in `audio_file`, front cover preferred.
+/// The picture embedded in `audio_file`, front cover preferred; `None` when the file has no
+/// picture that is a recognised image.
 pub fn embedded_cover(audio_file: &Path) -> Option<CoverImage> {
     let options = ParseOptions::new()
         .read_properties(false)
@@ -113,16 +119,10 @@ pub fn embedded_cover(audio_file: &Path) -> Option<CoverImage> {
             return None;
         }
     };
-    let picture = choose_picture(tagged.tags().iter().flat_map(|tag| tag.pictures().iter()))?;
-    let declared = picture
-        .mime_type()
-        .map(|mime| mime.as_str().to_ascii_lowercase())
-        .filter(|mime| mime.starts_with("image/"));
-    let content_type = declared
-        .or_else(|| sniff_image_type(picture.data()).map(str::to_owned))
-        .unwrap_or_else(|| "application/octet-stream".to_owned());
+    let (picture, content_type) =
+        choose_picture(tagged.tags().iter().flat_map(|tag| tag.pictures().iter()))?;
     Some(CoverImage {
-        content_type,
+        content_type: content_type.to_owned(),
         bytes: picture.data().to_vec(),
     })
 }
@@ -130,6 +130,7 @@ pub fn embedded_cover(audio_file: &Path) -> Option<CoverImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lofty::picture::MimeType;
 
     #[test]
     fn cover_file_names_are_recognised_without_case() {
@@ -203,20 +204,31 @@ mod tests {
     }
 
     #[test]
-    fn the_front_cover_is_preferred() {
-        let back = Picture::unchecked(vec![1])
-            .pic_type(PictureType::CoverBack)
-            .build();
-        let front = Picture::unchecked(vec![2])
-            .pic_type(PictureType::CoverFront)
-            .build();
-        let empty = Picture::unchecked(Vec::new())
-            .pic_type(PictureType::CoverFront)
-            .build();
-        let pictures = [back.clone(), empty.clone(), front.clone()];
-        assert_eq!(choose_picture(pictures.iter()), Some(&front));
-        let pictures = [empty, back.clone()];
-        assert_eq!(choose_picture(pictures.iter()), Some(&back));
+    fn the_front_cover_is_preferred_among_real_images() {
+        let picture = |data: &[u8], kind| {
+            Picture::unchecked(data.to_vec())
+                .pic_type(kind)
+                .mime_type(MimeType::Png)
+                .build()
+        };
+        let back = picture(b"\xFF\xD8\xFF\xE0 back", PictureType::CoverBack);
+        let front = picture(b"\x89PNG\r\n\x1a\n front", PictureType::CoverFront);
+        let svg = picture(
+            b"<svg xmlns='http://www.w3.org/2000/svg'/>",
+            PictureType::CoverFront,
+        );
+        let empty = picture(b"", PictureType::CoverFront);
+
+        let pictures = [back.clone(), svg.clone(), empty.clone(), front.clone()];
+        assert_eq!(choose_picture(pictures.iter()), Some((&front, "image/png")));
+        let pictures = [svg.clone(), empty.clone(), back.clone()];
+        assert_eq!(
+            choose_picture(pictures.iter()),
+            Some((&back, "image/jpeg")),
+            "the declared type is ignored"
+        );
+        let pictures = [svg, empty];
+        assert_eq!(choose_picture(pictures.iter()), None);
         assert_eq!(choose_picture(std::iter::empty()), None);
     }
 }

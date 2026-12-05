@@ -14,14 +14,14 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use reqwest::header::{ACCEPT, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, RETRY_AFTER};
+use reqwest::header::{ACCEPT, CONTENT_LENGTH, HeaderMap, RETRY_AFTER};
 use reqwest::{StatusCode, Url};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use tokio::time::Instant;
 
 use crate::cache::TtlCache;
-use crate::covers::CoverImage;
+use crate::covers::{CoverImage, sniff_image_type};
 use crate::models::{CreditedArtist, ReleaseSummary, TrackDetails};
 use crate::text::{cache_key, contains_words, folded};
 
@@ -685,7 +685,8 @@ impl OnlineClient {
     }
 
     /// Fetches the front cover of a release group, following the Cover Art Archive's redirect.
-    /// `Ok(None)` means there is no usable front cover.
+    /// `Ok(None)` means there is no usable front cover: none, too large, or not a recognised
+    /// image.
     async fn fetch_front_cover(
         &self,
         release_group: &str,
@@ -712,23 +713,19 @@ impl OnlineClient {
             log::warn!("{SERVICE} answered {status}");
             return Err(Unavailable);
         }
-        let content_type = response
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.split(';').next())
-            .map(|value| value.trim().to_ascii_lowercase())
-            .unwrap_or_default();
-        if !content_type.starts_with("image/") {
-            log::warn!("{SERVICE} answered {content_type:?} instead of an image");
-            return Ok(None);
-        }
+        // The declared Content-Type is ignored: only bytes that are a recognised image are
+        // served.
         match self.read_body(SERVICE, response, MAX_IMAGE_BYTES).await? {
-            Some(bytes) if !bytes.is_empty() => Ok(Some(CoverImage {
-                content_type,
-                bytes,
-            })),
-            Some(_) => Ok(None),
+            Some(bytes) => match sniff_image_type(&bytes) {
+                Some(content_type) => Ok(Some(CoverImage {
+                    content_type: content_type.to_owned(),
+                    bytes,
+                })),
+                None => {
+                    log::warn!("{SERVICE} answered something that is not a recognised image");
+                    Ok(None)
+                }
+            },
             None => {
                 log::warn!("{SERVICE} image is larger than {MAX_IMAGE_BYTES} bytes");
                 Ok(None)

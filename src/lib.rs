@@ -24,7 +24,7 @@ use std::net::TcpListener;
 use actix_cors::Cors;
 use actix_web::dev::Server;
 use actix_web::http::header;
-use actix_web::middleware::{Logger, from_fn};
+use actix_web::middleware::{DefaultHeaders, Logger, from_fn};
 use actix_web::{App, HttpServer, web};
 
 pub use config::Config;
@@ -75,6 +75,8 @@ pub fn run_with_state(
             .wrap(cors)
             .wrap(from_fn(host_guard))
             .wrap(Logger::default())
+            // Outermost, so that every answer carries it, refusals and errors included.
+            .wrap(DefaultHeaders::new().add((header::X_CONTENT_TYPE_OPTIONS, "nosniff")))
             .configure(routes::configure)
             .default_service(web::to(routes::not_found))
     })
