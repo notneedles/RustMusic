@@ -19,6 +19,8 @@ use rustmusic_player::media::{FakeMediaControls, FakeMediaLog, MediaCommand};
 use rustmusic_player::playback::{OutputEvent, Status};
 use rustmusic_player::settings::{AppPaths, Settings};
 use rustmusic_player::testing::{FakeLog, FakeOutput};
+use rustmusic_player::update::state::{UpdateEvent, UpdateStatus};
+use rustmusic_player::update::{Outcome, Progress, RestartPlan, Version};
 use rustmusic_player::watcher::ScanTiming;
 
 struct Hidden {
@@ -57,6 +59,7 @@ fn hidden_app() -> Hidden {
             shuffle_seed: Some(5),
             media: Some(Box::new(controls)),
             scan_timing: ScanTiming::default(),
+            updates_allowed: false,
         },
     );
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -207,4 +210,37 @@ fn notices_from_a_hidden_window_are_kept_and_playback_goes_on() {
     assert_eq!(hidden.calls(), ["start 02.wav"]);
     assert_eq!(hidden.current_title().as_deref(), Some("Glass Harbour"));
     assert_eq!(hidden.app.notices().len(), 1, "{:?}", hidden.app.notices());
+}
+
+#[test]
+fn an_update_result_is_taken_in_while_the_window_is_hidden() {
+    let mut hidden = hidden_app();
+    let sender = hidden.app.update_sender();
+    sender
+        .send(UpdateEvent::Progress(Progress::Installing(Version::new(
+            9, 9, 9,
+        ))))
+        .unwrap();
+    hidden.logic_pass();
+    assert_eq!(
+        hidden.app.update_status(),
+        &UpdateStatus::Working(Progress::Installing(Version::new(9, 9, 9)))
+    );
+    sender
+        .send(UpdateEvent::Finished(Outcome::Installed {
+            version: Version::new(9, 9, 9),
+            restart: RestartPlan {
+                program: std::path::PathBuf::from("/nowhere/rustmusic"),
+                bundle: None,
+            },
+        }))
+        .unwrap();
+    hidden.logic_pass();
+    assert_eq!(
+        hidden.app.update_status().text(),
+        "9.9.9 is installed. Restart RustMusic to use it."
+    );
+    // The notice waits for the window to be shown.
+    assert!(hidden.app.update_notice_visible());
+    assert!(!hidden.app.restart_requested());
 }

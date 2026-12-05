@@ -19,6 +19,8 @@ use crate::formats::{self, count, format_duration, format_total, group_thousands
 use crate::layout;
 use crate::settings::Theme;
 use crate::theme::{CARD_RADIUS, PANEL_INSET, Palette, Weight, font};
+use crate::update::state::UpdateStatus;
+use crate::update::{Outcome, RELEASES_PAGE};
 use crate::views::{TrackColumn, track_artist};
 use crate::widgets::{self, Icon, IconLook};
 
@@ -1925,6 +1927,10 @@ impl PlayerApp {
         let fallback_every = self.scan_timing.fallback_every;
         let mut theme = self.settings.theme;
         let mut show_skipped = false;
+        let mut auto_update = self.settings.auto_update;
+        let mut check_update = false;
+        let mut restart = false;
+        let mut open_releases = false;
         ScrollArea::vertical()
             .id_salt("settings")
             .auto_shrink([false, false])
@@ -2011,6 +2017,62 @@ impl PlayerApp {
                         .wrap(),
                     );
                 });
+                settings_group(ui, &palette, "Updates", |ui| {
+                    widgets::switch(ui, &mut auto_update, "Update automatically");
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "A few seconds after it starts, RustMusic asks GitHub for a new \
+                                 version and installs it for the next start.",
+                            )
+                            .size(13.0)
+                            .color(palette.weak_text),
+                        )
+                        .wrap(),
+                    );
+                    group_hairline(ui, &palette);
+                    let status = self.updates.status();
+                    let trouble = matches!(
+                        status,
+                        UpdateStatus::Done(
+                            Outcome::Available { .. }
+                                | Outcome::Failed { .. }
+                                | Outcome::CouldNotCheck { .. }
+                        )
+                    );
+                    let colour = if trouble {
+                        palette.warning
+                    } else {
+                        palette.text
+                    };
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(status.text())
+                                .font(font(Weight::Medium, 14.5))
+                                .color(colour),
+                        )
+                        .wrap(),
+                    );
+                    let installed = self.updates.installed().is_some();
+                    let offer_page = matches!(
+                        status,
+                        UpdateStatus::Done(Outcome::Available { .. } | Outcome::Failed { .. })
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.add_enabled_ui(self.updates.can_check(), |ui| {
+                            if ui.button("Check now").clicked() {
+                                check_update = true;
+                            }
+                        });
+                        if installed && widgets::accent_button(ui, "Restart now").clicked() {
+                            restart = true;
+                        }
+                        if offer_page && ui.button("Open the releases page").clicked() {
+                            open_releases = true;
+                        }
+                    });
+                });
                 settings_group(ui, &palette, "Appearance", |ui| {
                     ui.horizontal(|ui| {
                         ui.label("Theme");
@@ -2071,6 +2133,18 @@ impl PlayerApp {
         if show_skipped {
             self.show_skipped = true;
         }
+        if auto_update != self.settings.auto_update {
+            self.set_auto_update(auto_update);
+        }
+        if check_update {
+            self.check_for_update();
+        }
+        if restart {
+            self.restart_now();
+        }
+        if open_releases {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(RELEASES_PAGE));
+        }
     }
 
     // ----- Windows over the page -----
@@ -2111,41 +2185,88 @@ impl PlayerApp {
         self.show_skipped = open;
     }
 
+    /// The notice that a new version is installed, with Restart now and Later, just above the
+    /// floating player (it never covers the playback controls). Returns the height it takes.
+    fn update_notice(&mut self, ctx: &egui::Context) -> f32 {
+        let Some(version) = self.updates.installed() else {
+            return 0.0;
+        };
+        if !self.updates.notice_visible() {
+            return 0.0;
+        }
+        let palette = Palette::of(self.settings.theme);
+        let mut restart = false;
+        let mut later = false;
+        let shown = egui::Area::new(Id::new("update-notice"))
+            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -PILL_SPACE - 14.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                notice_frame(&palette).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("RustMusic {version} is installed."))
+                                .size(13.5)
+                                .color(palette.text),
+                        );
+                        ui.add_space(10.0);
+                        if widgets::accent_button(ui, "Restart now").clicked() {
+                            restart = true;
+                        }
+                        if ui.button("Later").clicked() {
+                            later = true;
+                        }
+                    });
+                });
+            });
+        if restart {
+            self.restart_now();
+        }
+        if later {
+            self.hide_update_notice();
+        }
+        shown.response.rect.height() + 8.0
+    }
+
     pub(crate) fn notices_overlay(&mut self, ctx: &egui::Context) {
+        let above = self.update_notice(ctx);
         if self.notices.is_empty() {
             return;
         }
         let palette = Palette::of(self.settings.theme);
         egui::Area::new(Id::unique("notices"))
-            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -PILL_SPACE - 14.0))
+            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -PILL_SPACE - 14.0 - above))
             .order(egui::Order::Foreground)
             .interactable(false)
             .show(ctx, |ui| {
                 ui.set_max_width(460.0);
                 for notice in &self.notices {
-                    Frame::new()
-                        .fill(palette.raised2)
-                        .stroke(egui::Stroke::new(1.0, palette.separator))
-                        .corner_radius(CornerRadius::same(20))
-                        .shadow(egui::Shadow {
-                            offset: [0, 6],
-                            blur: 20,
-                            spread: 0,
-                            color: palette.shadow,
-                        })
-                        .inner_margin(Margin::symmetric(18, 10))
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&notice.text).size(13.5).color(palette.text),
-                                )
-                                .wrap(),
-                            );
-                        });
+                    notice_frame(&palette).show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&notice.text).size(13.5).color(palette.text),
+                            )
+                            .wrap(),
+                        );
+                    });
                     ui.add_space(8.0);
                 }
             });
     }
+}
+
+/// The rounded, raised frame of a notice.
+fn notice_frame(palette: &Palette) -> Frame {
+    Frame::new()
+        .fill(palette.raised2)
+        .stroke(egui::Stroke::new(1.0, palette.separator))
+        .corner_radius(CornerRadius::same(20))
+        .shadow(egui::Shadow {
+            offset: [0, 6],
+            blur: 20,
+            spread: 0,
+            color: palette.shadow,
+        })
+        .inner_margin(Margin::symmetric(18, 10))
 }
 
 /// Paints the album page's background: the cover's deep colour at the top of the main area,

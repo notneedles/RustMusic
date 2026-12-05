@@ -25,6 +25,8 @@ use rustmusic_player::app::{AppOptions, Page, PlayerApp};
 use rustmusic_player::fixture;
 use rustmusic_player::settings::{AppPaths, Settings, Theme};
 use rustmusic_player::testing::FakeOutput;
+use rustmusic_player::update::state::UpdateEvent;
+use rustmusic_player::update::{Outcome, RestartPlan, Version};
 
 /// The usual size of the window, a large screen, and the smallest window (the minimum inner
 /// size set in `native_options`).
@@ -77,6 +79,7 @@ fn make_harness(
                     shuffle_seed: Some(3),
                     media: None,
                     scan_timing: rustmusic_player::watcher::ScanTiming::default(),
+                    updates_allowed: false,
                 },
             )
         })
@@ -244,6 +247,21 @@ fn screenshots() {
     settle(&mut harness, |app| app.page() == &Page::Settings);
     save(&mut harness, "10-settings");
 
+    // The Updates section, up to date and then with a new version installed (the results are
+    // injected: the screenshots never go online), and the notice on the home page.
+    send_update(&mut harness, up_to_date());
+    show_updates_section(&mut harness);
+    save(&mut harness, "14-settings-updates");
+    send_update(&mut harness, installed());
+    show_updates_section(&mut harness);
+    save(&mut harness, "15-settings-update-installed");
+    click(&mut harness, "Home");
+    home_to_top(&mut harness);
+    settle(&mut harness, |app| app.page() == &Page::Home);
+    save(&mut harness, "16-home-update-installed");
+    click(&mut harness, "Later");
+    settle(&mut harness, |app| !app.update_notice_visible());
+
     // The smallest window, with the queue closed and open.
     resize(&mut harness, SMALL);
     click(&mut harness, "Home");
@@ -288,4 +306,46 @@ fn screenshots() {
     click(&mut harness, "Home");
     settle(&mut harness, |app| app.page() == &Page::Home);
     save(&mut harness, "11-home-light");
+
+    // The Updates section with a new version installed, light theme.
+    send_update(&mut harness, installed());
+    click(&mut harness, "Settings");
+    settle(&mut harness, |app| app.page() == &Page::Settings);
+    show_updates_section(&mut harness);
+    save(&mut harness, "17-settings-update-installed-light");
+}
+
+/// A result of the update check, as the background check would send it.
+fn send_update(harness: &mut Harness<'_, PlayerApp>, event: UpdateEvent) {
+    harness.state().update_sender().send(event).unwrap();
+    harness.step();
+    harness.run_ok();
+}
+
+fn up_to_date() -> UpdateEvent {
+    let running = Version::running();
+    UpdateEvent::Finished(Outcome::UpToDate {
+        current: running,
+        latest: Some(running),
+    })
+}
+
+fn installed() -> UpdateEvent {
+    let running = Version::running();
+    UpdateEvent::Finished(Outcome::Installed {
+        version: Version::new(running.major, running.minor + 1, 0),
+        restart: RestartPlan {
+            program: PathBuf::from("/nowhere/rustmusic"),
+            bundle: None,
+        },
+    })
+}
+
+/// Scrolls the settings so that the Updates section is in the middle of the window.
+fn show_updates_section(harness: &mut Harness<'_, PlayerApp>) {
+    harness
+        .get_by_role_and_label(Role::CheckBox, "Update automatically")
+        .scroll_to_me();
+    harness.run_ok();
+    settle(harness, |app| app.page() == &Page::Settings);
 }

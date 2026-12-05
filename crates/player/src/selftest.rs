@@ -72,6 +72,7 @@ fn self_test() -> Result<String, String> {
                     shuffle_seed: Some(1),
                     media: media.map(|media| Box::new(media) as Box<dyn SystemMediaControls>),
                     scan_timing: ScanTiming::default(),
+                    updates_allowed: false,
                 },
             );
             Ok(Box::new(SelfTest {
@@ -93,6 +94,8 @@ fn self_test() -> Result<String, String> {
     {
         println!("rustmusic self-test: {line}");
     }
+    // Whether this build can install new versions; nothing is looked for online here.
+    println!("rustmusic self-test: {}", crate::update::self_test_line());
     let result = outcome
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

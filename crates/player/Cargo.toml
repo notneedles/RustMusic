@@ -21,19 +21,43 @@ path = "src/lib.rs"
 name = "rustmusic"
 path = "src/main.rs"
 
+# A stand-in for "the new version" in the update tests: it answers `--version` with
+# `rustmusic 9.9.9`. Built only with the test feature, never published.
+[[bin]]
+name = "rustmusic-update-test-program"
+path = "src/update_test_program.rs"
+required-features = ["update-test-hooks"]
+
+# The update from start to end, against a fake GitHub (needs the test feature).
+[[test]]
+name = "update"
+path = "tests/update.rs"
+required-features = ["update-test-hooks"]
+
+[features]
+# Test hooks of the updater: the variables RUSTMUSIC_UPDATE_API, RUSTMUSIC_UPDATE_PRETEND_VERSION
+# and RUSTMUSIC_UPDATE_TOKEN are read only with this feature. Never enabled in the published
+# programs.
+update-test-hooks = []
+
 [dependencies]
 rustmusic-core.workspace = true
 directories.workspace = true
 dunce.workspace = true
 eframe = { workspace = true, features = ["persistence"] }
 env_logger.workspace = true
+# The Deflate decoder, in pure Rust: gzip for the tar archives of updates, and the backend of
+# zip's Deflate on Windows.
+flate2.workspace = true
 image = { workspace = true, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 log.workspace = true
 lofty.workspace = true
 notify.workspace = true
+reqwest.workspace = true
 rodio = { workspace = true, features = ["playback", "symphonia-all"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 souvlaki.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "time"] }
@@ -42,6 +66,12 @@ unicode-bidi.workspace = true
 [target.'cfg(windows)'.dependencies]
 raw-window-handle.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
+# The release archive of Windows is a zip file.
+zip.workspace = true
+
+# The release archives of Linux and macOS are tar.gz files.
+[target.'cfg(not(windows))'.dependencies]
+tar.workspace = true
 
 # The media controls on Linux and the BSDs use MPRIS over D-Bus (pure Rust, no libdbus).
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
@@ -56,6 +86,11 @@ winresource.workspace = true
 [dev-dependencies]
 egui_kittest = { workspace = true, features = ["eframe", "wgpu"] }
 egui_system_font_provider.workspace = true
+# Both archive formats are tested on every system.
+tar.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+wiremock.workspace = true
+zip.workspace = true
 
 [lints.clippy]
 expect_used = "deny"

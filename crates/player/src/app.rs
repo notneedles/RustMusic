@@ -23,6 +23,7 @@ use crate::queue::Rng;
 use crate::session::{SaveSchedule, SavedQueue};
 use crate::settings::{AppPaths, Settings, Theme};
 use crate::theme;
+use crate::update::state::{RestartSlot, UpdateEvent, UpdateStatus, Updates};
 use crate::views::{self, TrackSort};
 use crate::watcher::{FolderWatcher, ScanTiming, WatchProblem};
 
@@ -50,6 +51,9 @@ pub struct AppOptions {
     pub media: Option<Box<dyn SystemMediaControls>>,
     /// When the automatic scan asks for scans.
     pub scan_timing: ScanTiming,
+    /// Whether new versions may be looked for and installed (the real program only; never the
+    /// tests, the self-test or the screenshots, whatever the settings say).
+    pub updates_allowed: bool,
 }
 
 impl AppOptions {
@@ -64,6 +68,7 @@ impl AppOptions {
             shuffle_seed: None,
             media: None,
             scan_timing: ScanTiming::default(),
+            updates_allowed: true,
         }
     }
 }
@@ -330,6 +335,8 @@ pub struct PlayerApp {
     pub(crate) save_schedule: SaveSchedule,
     /// The upcoming row being dragged in the queue panel, and where it would go.
     pub(crate) queue_drag: Option<(usize, usize)>,
+    /// Looking for new versions and installing them.
+    pub(crate) updates: Updates,
 }
 
 impl PlayerApp {
@@ -408,6 +415,7 @@ impl PlayerApp {
             queue_restored: false,
             save_schedule: SaveSchedule::default(),
             queue_drag: None,
+            updates: Updates::new(options.updates_allowed, Instant::now()),
         };
         if let Some(warning) = warning {
             app.notify(warning);
@@ -507,6 +515,56 @@ impl PlayerApp {
             .collect()
     }
 
+    /// Where updates are: not looked for yet, being looked for or installed, or done.
+    pub fn update_status(&self) -> &UpdateStatus {
+        self.updates.status()
+    }
+
+    /// A sender of update events, as the background check uses (tests inject results).
+    pub fn update_sender(&self) -> std::sync::mpsc::Sender<UpdateEvent> {
+        self.updates.sender()
+    }
+
+    /// Whether the notice saying that a new version is installed is shown.
+    pub fn update_notice_visible(&self) -> bool {
+        self.updates.notice_visible()
+    }
+
+    /// Whether "Restart now" was pressed (the window then closes and [`crate::run`] starts the
+    /// new program).
+    pub fn restart_requested(&self) -> bool {
+        self.updates.restart_requested()
+    }
+
+    /// Where [`crate::run`] finds the restart asked for, once the window has closed.
+    pub fn set_restart_slot(&mut self, slot: RestartSlot) {
+        self.updates.set_restart_slot(slot);
+    }
+
+    /// Check now: looks for a new version and installs it, also with automatic updates off.
+    pub fn check_for_update(&mut self) {
+        let repaint = self.repaint();
+        self.updates.check_now(&repaint);
+    }
+
+    /// "Restart now": closes the window the normal way (the queue and the settings are saved,
+    /// the media controls released); the new program is started once the window has closed.
+    pub fn restart_now(&mut self) {
+        if self.updates.request_restart() {
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// "Later": hides the notice for this run (the settings still show the state).
+    pub fn hide_update_notice(&mut self) {
+        self.updates.hide_notice();
+    }
+
+    fn repaint(&self) -> Repaint {
+        let ctx = self.ctx.clone();
+        Arc::new(move || ctx.request_repaint())
+    }
+
     /// Shows or hides the queue panel.
     pub fn set_queue_visible(&mut self, visible: bool) {
         self.show_queue = visible;
@@ -603,6 +661,14 @@ impl PlayerApp {
             } else {
                 self.watcher = None;
             }
+        }
+    }
+
+    /// Turns automatic updates on or off.
+    pub fn set_auto_update(&mut self, on: bool) {
+        if self.settings.auto_update != on {
+            self.settings.auto_update = on;
+            self.save_settings();
         }
     }
 
@@ -944,8 +1010,8 @@ impl PlayerApp {
 
     /// Everything that must go on while the window is not shown (minimised or hidden), when
     /// eframe calls [`eframe::App::logic`] without drawing: the scan's results and the watcher's
-    /// requests, the system's media commands, playback (the next track when one ends), what the
-    /// system's media panel shows, and saving the queue. It reads no input and no input time
+    /// requests, the system's media commands, playback (the next track when one ends), the
+    /// update check and its result, what the system's media panel shows, and saving the queue. It reads no input and no input time
     /// (while the window is hidden, both are those of the last frame shown).
     pub fn tick(&mut self, ctx: &egui::Context) {
         self.handle_loader();
@@ -976,6 +1042,13 @@ impl PlayerApp {
         self.playback.tick();
         // Shown (with the time they appear) on the next frame drawn.
         self.pending_notices.extend(self.playback.take_notices());
+        let repaint = self.repaint();
+        if let Some(wait) = self
+            .updates
+            .tick(Instant::now(), self.settings.auto_update, &repaint)
+        {
+            ctx.request_repaint_after(wait);
+        }
         if self.playback.is_playing() {
             ctx.request_repaint_after(PLAYING_REPAINT);
         }

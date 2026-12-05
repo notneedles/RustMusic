@@ -1,0 +1,697 @@
+//! Updates: looks for a newer release of RustMusic on GitHub, downloads the archive made for
+//! this build, checks it, and puts the new program in place of the running one for the next
+//! start. Nothing restarts by itself.
+//!
+//! The same code serves the automatic check at start, the Check now button of the settings
+//! and `rustmusic --update`:
+//!
+//! 1. the latest release of the repository (found by its number) counts when it is published
+//!    (not a draft or a pre-release), its tag is a plain `N.N.N`, and it is newer than this
+//!    program;
+//! 2. only the three builds that are published (Windows x86_64, Linux x86_64 with glibc,
+//!    macOS on Apple Silicon) install it; any other build only says that it exists;
+//! 3. the archive must have exactly the size GitHub lists, and its SHA-256 must be the one in
+//!    the release's `SHA256SUMS.txt` (and GitHub's own digest, when given);
+//! 4. the program (or the application bundle on macOS) is unpacked into a staging folder next
+//!    to the running one, must answer `--version` with the new version, and is then renamed
+//!    into place; the old one is renamed to `.old` and removed at the next start.
+
+mod archive;
+mod github;
+mod install;
+pub mod state;
+mod version;
+
+use std::fmt;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::SystemTime;
+
+pub use archive::{ArchiveKind, MAX_UNPACKED_BYTES, Wanted, extract};
+pub use github::{
+    DEFAULT_API, MAX_ARCHIVE_BYTES, RELEASES_PAGE, REPOSITORY_ID, SUMS_FILE, choose_asset,
+    newer_version, sum_for,
+};
+pub use install::{
+    CHECK_TIME_LIMIT, Location, STAGING_NAME, Target, clean_leftovers, locate, old_path,
+};
+pub use version::Version;
+
+use github::{FetchError, GitHub};
+use install::{NoStaging, SwapError};
+
+/// A build that is published as a release archive, and so can install new versions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Build {
+    /// The target triple, as in the archive's name.
+    pub target: &'static str,
+    pub kind: ArchiveKind,
+    /// Where the program is in the archive, under its top folder.
+    pub program: &'static str,
+}
+
+impl Build {
+    pub const WINDOWS: Self = Self {
+        target: "x86_64-pc-windows-msvc",
+        kind: ArchiveKind::Zip,
+        program: "rustmusic.exe",
+    };
+    pub const LINUX: Self = Self {
+        target: "x86_64-unknown-linux-gnu",
+        kind: ArchiveKind::TarGz,
+        program: "rustmusic",
+    };
+    pub const MACOS: Self = Self {
+        target: "aarch64-apple-darwin",
+        kind: ArchiveKind::TarGz,
+        program: "RustMusic.app/Contents/MacOS/rustmusic",
+    };
+    /// The application bundle in the macOS archive.
+    pub const MACOS_BUNDLE: &'static str = "RustMusic.app";
+
+    pub fn extension(&self) -> &'static str {
+        match self.kind {
+            ArchiveKind::Zip => "zip",
+            ArchiveKind::TarGz => "tar.gz",
+        }
+    }
+
+    /// The archive's top folder, `rustmusic-<tag>-<target>`.
+    pub fn top_folder(&self, tag: &str) -> String {
+        format!("rustmusic-{tag}-{}", self.target)
+    }
+
+    /// The archive's name, `rustmusic-<tag>-<target>.<extension>`.
+    pub fn asset_name(&self, tag: &str) -> String {
+        format!("{}.{}", self.top_folder(tag), self.extension())
+    }
+}
+
+/// The build of this program, when it is one of the published ones.
+pub fn this_build() -> Option<Build> {
+    if cfg!(all(windows, target_arch = "x86_64", target_env = "msvc")) {
+        Some(Build::WINDOWS)
+    } else if cfg!(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_env = "gnu"
+    )) {
+        Some(Build::LINUX)
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some(Build::MACOS)
+    } else {
+        None
+    }
+}
+
+/// How updates are looked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    /// GitHub's API, normally [`DEFAULT_API`].
+    pub api: String,
+    /// Whether plain `http://` is allowed (test builds only).
+    pub allow_http: bool,
+    /// The version compared with the release.
+    pub current: Version,
+    /// A token sent to GitHub (test builds only).
+    pub token: Option<String>,
+    pub build: Option<Build>,
+}
+
+impl Config {
+    /// What every shipped program uses.
+    pub fn shipped() -> Self {
+        Self {
+            api: DEFAULT_API.to_owned(),
+            allow_http: false,
+            current: Version::running(),
+            token: None,
+            build: this_build(),
+        }
+    }
+
+    /// [`Self::shipped`], changed by the test variables in a build with the
+    /// `update-test-hooks` feature. Without the feature, no variable is read.
+    pub fn from_environment() -> Self {
+        #[cfg(feature = "update-test-hooks")]
+        {
+            hooks::apply(Self::shipped())
+        }
+        #[cfg(not(feature = "update-test-hooks"))]
+        {
+            Self::shipped()
+        }
+    }
+}
+
+/// The test variables, read only by builds with the `update-test-hooks` feature (never the
+/// published programs).
+#[cfg(feature = "update-test-hooks")]
+mod hooks {
+    use super::{Config, Version};
+
+    /// Replaces `https://api.github.com`; plain `http://` is then allowed.
+    pub const API: &str = "RUSTMUSIC_UPDATE_API";
+    /// The version the program compares with (what `--version` prints does not change).
+    pub const PRETEND_VERSION: &str = "RUSTMUSIC_UPDATE_PRETEND_VERSION";
+    /// Sent as `Authorization: Bearer …` (for the checks against the real GitHub on shared
+    /// machines, which are often rate-limited).
+    pub const TOKEN: &str = "RUSTMUSIC_UPDATE_TOKEN";
+
+    pub fn apply(mut config: Config) -> Config {
+        if let Some(api) = std::env::var(API).ok().filter(|api| !api.is_empty()) {
+            config.api = api;
+            config.allow_http = true;
+        }
+        if let Some(version) = std::env::var(PRETEND_VERSION)
+            .ok()
+            .and_then(|text| Version::parse(&text))
+        {
+            config.current = version;
+        }
+        if let Some(token) = std::env::var(TOKEN).ok().filter(|token| !token.is_empty()) {
+            config.token = Some(token);
+        }
+        config
+    }
+}
+
+/// What the update is doing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Progress {
+    Looking,
+    Downloading(Version),
+    Installing(Version),
+}
+
+impl Progress {
+    pub fn text(&self) -> String {
+        match self {
+            Self::Looking => "Looking for a new version…".to_owned(),
+            Self::Downloading(version) => format!("Downloading {version}…"),
+            Self::Installing(version) => format!("Installing {version}…"),
+        }
+    }
+}
+
+/// How to start the new program after an update.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestartPlan {
+    /// The program (inside the bundle on macOS).
+    pub program: PathBuf,
+    /// The application bundle on macOS, opened with `open`.
+    pub bundle: Option<PathBuf>,
+}
+
+impl RestartPlan {
+    fn of(target: &Target) -> Self {
+        match target {
+            Target::Executable(program) => Self {
+                program: program.clone(),
+                bundle: None,
+            },
+            Target::Bundle { bundle, program } => Self {
+                program: program.clone(),
+                bundle: Some(bundle.clone()),
+            },
+        }
+    }
+}
+
+/// Why a newer version cannot be installed by the player itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CannotInstall {
+    /// The folder of the program may not be written.
+    NotWritable,
+    /// macOS runs the application from the download folder (App Translocation).
+    Translocated,
+    /// This build is not one of the published ones.
+    OtherBuild,
+    /// The release has no archive for this build.
+    NoArchive,
+    /// Another copy of the player is installing it.
+    Busy,
+}
+
+/// The end of an update.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// No newer published release; `latest` is the latest one, if any.
+    UpToDate {
+        current: Version,
+        latest: Option<Version>,
+    },
+    /// The new version is in place; it is used from the next start.
+    Installed {
+        version: Version,
+        restart: RestartPlan,
+    },
+    /// A newer version exists but the player cannot install it.
+    Available {
+        version: Version,
+        reason: CannotInstall,
+    },
+    /// A newer version exists; downloading, checking or installing it failed.
+    Failed { version: Version, error: String },
+    /// GitHub could not be asked: no connection, a rate limit or a server error.
+    CouldNotCheck { error: String },
+}
+
+impl Outcome {
+    /// The status line of the settings.
+    pub fn text(&self) -> String {
+        match self {
+            Self::UpToDate { current, .. } => format!("RustMusic {current} is up to date."),
+            Self::Installed { version, .. } => {
+                format!("{version} is installed. Restart RustMusic to use it.")
+            }
+            Self::Available { version, reason } => match reason {
+                CannotInstall::NotWritable => {
+                    format!("{version} is available, but RustMusic cannot write to its folder.")
+                }
+                CannotInstall::Translocated => format!(
+                    "{version} is available. Move RustMusic to the Applications folder first, \
+                     then check again."
+                ),
+                CannotInstall::OtherBuild => format!(
+                    "{version} is available. This build of RustMusic cannot install it by \
+                     itself."
+                ),
+                CannotInstall::NoArchive => {
+                    format!("{version} is available, but not yet for this system. Try again later.")
+                }
+                CannotInstall::Busy => {
+                    format!("{version} is being installed by another copy of RustMusic.")
+                }
+            },
+            Self::Failed { version, .. } => format!("{version} could not be installed."),
+            Self::CouldNotCheck { .. } => {
+                "Could not look for a new version. Is this computer online?".to_owned()
+            }
+        }
+    }
+
+    /// The one line `rustmusic --update` prints: the status line, with the reason of a failure.
+    pub fn report(&self) -> String {
+        match self {
+            Self::UpToDate {
+                current,
+                latest: Some(latest),
+            } => format!("RustMusic {current} is up to date (latest release: {latest})."),
+            Self::Failed { version, error } => {
+                format!("{version} could not be installed: {error}")
+            }
+            Self::CouldNotCheck { error } => {
+                format!("Could not look for a new version: {error}")
+            }
+            _ => self.text(),
+        }
+    }
+
+    /// The exit status of `rustmusic --update`: 0 up to date or updated, 2 could not check,
+    /// 1 found but not installed.
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            Self::UpToDate { .. } | Self::Installed { .. } => 0,
+            Self::CouldNotCheck { .. } => 2,
+            Self::Available { .. } | Self::Failed { .. } => 1,
+        }
+    }
+
+    /// The version found, when newer than this program.
+    pub fn new_version(&self) -> Option<Version> {
+        match self {
+            Self::Installed { version, .. }
+            | Self::Available { version, .. }
+            | Self::Failed { version, .. } => Some(*version),
+            Self::UpToDate { .. } | Self::CouldNotCheck { .. } => None,
+        }
+    }
+}
+
+impl fmt::Display for Outcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.report())
+    }
+}
+
+/// Looks for a new version and installs it. `progress` hears what is being done. Blocks until
+/// the end (call it from a background thread).
+pub fn check_and_install(config: &Config, progress: &dyn Fn(Progress)) -> Outcome {
+    progress(Progress::Looking);
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            return Outcome::CouldNotCheck {
+                error: format!("cannot start the network runtime: {error}"),
+            };
+        }
+    };
+    let github = match GitHub::new(&config.api, config.allow_http, config.token.clone()) {
+        Ok(github) => github,
+        Err(error) => return Outcome::CouldNotCheck { error },
+    };
+    let release = match runtime.block_on(github.latest_release()) {
+        Ok(Some(release)) => release,
+        Ok(None) => {
+            return Outcome::UpToDate {
+                current: config.current,
+                latest: None,
+            };
+        }
+        Err(error) => {
+            // Something GitHub sent that cannot be read is as good as no answer.
+            return Outcome::CouldNotCheck {
+                error: error.to_string(),
+            };
+        }
+    };
+    let Some(version) = newer_version(&release, config.current) else {
+        return Outcome::UpToDate {
+            current: config.current,
+            latest: Version::parse(&release.tag_name),
+        };
+    };
+    let available = |reason| Outcome::Available { version, reason };
+    let failed = |error: String| Outcome::Failed { version, error };
+    let Some(build) = config.build else {
+        return available(CannotInstall::OtherBuild);
+    };
+    let Some(asset) = choose_asset(&release, &build) else {
+        return available(CannotInstall::NoArchive);
+    };
+
+    let program = match install::running_program() {
+        Ok(program) => program,
+        Err(error) => return failed(format!("the running program cannot be found: {error}")),
+    };
+    let target = match locate(&program, cfg!(target_os = "macos")) {
+        Location::Found(target) => target,
+        Location::Translocated => return available(CannotInstall::Translocated),
+    };
+    let Some(folder) = target.item().parent() else {
+        return failed(format!("{} has no folder", target.item().display()));
+    };
+    let staging = match install::prepare_staging(folder, SystemTime::now()) {
+        Ok(staging) => staging,
+        Err(NoStaging::Busy) => return available(CannotInstall::Busy),
+        Err(NoStaging::NotWritable) => return available(CannotInstall::NotWritable),
+        Err(NoStaging::Failed(error)) => {
+            return failed(format!("cannot make a folder next to the program: {error}"));
+        }
+    };
+
+    progress(Progress::Downloading(version));
+    let Some(sums_asset) = github::sums_asset(&release) else {
+        return failed(format!("the release has no {SUMS_FILE}"));
+    };
+    let sums = match runtime.block_on(github.download_small(sums_asset, github::MAX_SUMS_BYTES)) {
+        Ok(sums) => sums,
+        Err(error) => return failed(fetch_failure(SUMS_FILE, &error)),
+    };
+    let Some(expected) = std::str::from_utf8(&sums)
+        .ok()
+        .and_then(|sums| sum_for(sums, &asset.name))
+    else {
+        return failed(format!("{SUMS_FILE} has no sum for {}", asset.name));
+    };
+    let digest = match github::digest_sha256(asset.digest.as_deref()) {
+        Ok(digest) => digest,
+        Err(error) => return failed(error),
+    };
+    // The name was built from the release's tag, which is a plain version: a safe file name.
+    let archive = staging.path().join(&asset.name);
+    let actual = match runtime.block_on(github.download_archive(asset, &archive)) {
+        Ok(actual) => actual,
+        Err(error) => return failed(fetch_failure(&asset.name, &error)),
+    };
+    if actual != expected {
+        return failed(format!(
+            "the SHA-256 of {} is {}, but {SUMS_FILE} says {}",
+            asset.name,
+            github::to_hex(&actual),
+            github::to_hex(&expected)
+        ));
+    }
+    if let Some(digest) = digest
+        && digest != actual
+    {
+        return failed(format!(
+            "the SHA-256 of {} is {}, but GitHub's digest says {}",
+            asset.name,
+            github::to_hex(&actual),
+            github::to_hex(&digest)
+        ));
+    }
+    drop(github);
+    drop(runtime);
+
+    progress(Progress::Installing(version));
+    let unpacked = staging.path().join("new");
+    if let Err(error) = std::fs::create_dir(&unpacked) {
+        return failed(format!("cannot unpack the archive: {error}"));
+    }
+    let top = build.top_folder(&release.tag_name);
+    let (wanted, new_item, new_program) = match &target {
+        Target::Bundle { .. } => {
+            let bundle = unpacked.join(Build::MACOS_BUNDLE);
+            let program = bundle.join("Contents").join("MacOS").join("rustmusic");
+            (format!("{top}/{}", Build::MACOS_BUNDLE), bundle, program)
+        }
+        Target::Executable(_) => {
+            let name = build.program.rsplit('/').next().unwrap_or(build.program);
+            let program = unpacked.join(name);
+            (format!("{top}/{}", build.program), program.clone(), program)
+        }
+    };
+    let wanted = Wanted {
+        path: &wanted,
+        folder: matches!(target, Target::Bundle { .. }),
+    };
+    if let Err(error) = extract(build.kind, &archive, wanted, &unpacked, MAX_UNPACKED_BYTES) {
+        return failed(error.to_string());
+    }
+    if !new_program.is_file() {
+        return failed(format!("the archive does not hold {}", build.program));
+    }
+    if let Err(error) = install::make_executable(&new_program) {
+        return failed(format!(
+            "the new program cannot be made executable: {error}"
+        ));
+    }
+    if let Err(error) = install::check_program(&new_program, version, CHECK_TIME_LIMIT) {
+        return failed(error);
+    }
+    match install::swap(target.item(), &new_item) {
+        Ok(()) => {}
+        Err(SwapError::NotWritable) => return available(CannotInstall::NotWritable),
+        Err(SwapError::Failed(error)) => return failed(error),
+    }
+    drop(staging);
+    log::info!(
+        "RustMusic {version} installed in place of {}",
+        program.display()
+    );
+    Outcome::Installed {
+        version,
+        restart: RestartPlan::of(&target),
+    }
+}
+
+/// A download that failed, for the report.
+fn fetch_failure(what: &str, error: &FetchError) -> String {
+    format!("{what} could not be downloaded: {error}")
+}
+
+/// `rustmusic --update`: looks for a new version now, installs it, prints one line and returns
+/// the exit status (see [`Outcome::exit_code`]).
+pub fn run_command_line() -> ExitCode {
+    let config = Config::from_environment();
+    let outcome = check_and_install(&config, &|_| {});
+    println!("rustmusic: {}", outcome.report());
+    ExitCode::from(outcome.exit_code())
+}
+
+/// The line of the self-test about updates (no network is used).
+pub fn self_test_line() -> String {
+    match this_build() {
+        Some(build) => format!(
+            "updates: this build can update itself (from the {} archive)",
+            build.target
+        ),
+        None => format!(
+            "updates: this build ({}-{}) only reports new versions; it has no release archive",
+            std::env::consts::ARCH,
+            std::env::consts::OS
+        ),
+    }
+}
+
+/// At a normal start: removes, without a word, what earlier updates left next to the running
+/// program (its `.old` copy and an abandoned staging folder), on a background thread. The old
+/// program may still be closing (Windows does not remove a running program), so removing it
+/// is tried a few times.
+pub fn clean_leftovers_in_background() {
+    let spawned = std::thread::Builder::new()
+        .name("rustmusic-update-cleanup".to_owned())
+        .spawn(|| {
+            let Ok(program) = install::running_program() else {
+                return;
+            };
+            let Location::Found(target) = locate(&program, cfg!(target_os = "macos")) else {
+                return;
+            };
+            for _ in 0..10 {
+                clean_leftovers(target.item(), SystemTime::now());
+                if !old_path(target.item()).exists() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+        });
+    if let Err(error) = spawned {
+        log::warn!("cannot start the cleanup of earlier updates: {error}");
+    }
+}
+
+/// Starts the new program after the window has closed: the program itself, or the bundle with
+/// `open -n` on macOS. It runs on its own; this program is about to exit.
+pub fn restart(plan: &RestartPlan) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+    let mut command = match &plan.bundle {
+        Some(bundle) if cfg!(target_os = "macos") => {
+            let mut command = Command::new("/usr/bin/open");
+            command.arg("-n").arg(bundle);
+            command
+        }
+        _ => Command::new(&plan.program),
+    };
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        // Its own process group: not stopped with the terminal this one may have been run from.
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        /// `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`.
+        const DETACHED: u32 = 0x0000_0008 | 0x0000_0200;
+        command.creation_flags(DETACHED);
+    }
+    command.spawn().map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn archive_names_follow_the_release_workflow() {
+        assert_eq!(
+            Build::WINDOWS.asset_name("5.4.0"),
+            "rustmusic-5.4.0-x86_64-pc-windows-msvc.zip"
+        );
+        assert_eq!(
+            Build::LINUX.asset_name("5.4.0"),
+            "rustmusic-5.4.0-x86_64-unknown-linux-gnu.tar.gz"
+        );
+        assert_eq!(
+            Build::MACOS.asset_name("5.4.0"),
+            "rustmusic-5.4.0-aarch64-apple-darwin.tar.gz"
+        );
+        assert_eq!(
+            Build::MACOS.top_folder("5.4.0"),
+            "rustmusic-5.4.0-aarch64-apple-darwin"
+        );
+    }
+
+    #[test]
+    fn outcomes_give_their_line_and_exit_status() {
+        let v = Version::new(5, 4, 0);
+        let up = Outcome::UpToDate {
+            current: Version::new(5, 3, 0),
+            latest: Some(Version::new(5, 2, 0)),
+        };
+        assert_eq!(up.text(), "RustMusic 5.3.0 is up to date.");
+        assert_eq!(
+            up.report(),
+            "RustMusic 5.3.0 is up to date (latest release: 5.2.0)."
+        );
+        assert_eq!(up.exit_code(), 0);
+        let installed = Outcome::Installed {
+            version: v,
+            restart: RestartPlan {
+                program: PathBuf::from("/a/rustmusic"),
+                bundle: None,
+            },
+        };
+        assert_eq!(
+            installed.text(),
+            "5.4.0 is installed. Restart RustMusic to use it."
+        );
+        assert_eq!(installed.exit_code(), 0);
+        let offline = Outcome::CouldNotCheck {
+            error: "no route".to_owned(),
+        };
+        assert_eq!(
+            offline.text(),
+            "Could not look for a new version. Is this computer online?"
+        );
+        assert!(offline.report().contains("no route"));
+        assert_eq!(offline.exit_code(), 2);
+        let cannot = Outcome::Available {
+            version: v,
+            reason: CannotInstall::NotWritable,
+        };
+        assert_eq!(
+            cannot.text(),
+            "5.4.0 is available, but RustMusic cannot write to its folder."
+        );
+        assert_eq!(cannot.exit_code(), 1);
+        let failed = Outcome::Failed {
+            version: v,
+            error: "bad sum".to_owned(),
+        };
+        assert_eq!(failed.exit_code(), 1);
+        assert!(failed.report().contains("bad sum"));
+        assert_eq!(failed.new_version(), Some(v));
+        assert_eq!(up.new_version(), None);
+    }
+
+    #[test]
+    fn the_shipped_configuration_talks_to_github_over_https() {
+        let config = Config::shipped();
+        assert_eq!(config.api, "https://api.github.com");
+        assert!(!config.allow_http);
+        assert_eq!(config.token, None);
+        assert_eq!(config.current, Version::running());
+        assert_eq!(config.build, this_build());
+        assert_eq!(REPOSITORY_ID, 1_484_461_827);
+    }
+
+    #[test]
+    fn the_self_test_says_whether_this_build_updates_itself() {
+        let line = self_test_line();
+        match this_build() {
+            Some(build) => assert!(line.contains(build.target), "{line}"),
+            None => assert!(line.contains("only reports"), "{line}"),
+        }
+    }
+
+    #[test]
+    fn the_up_to_date_report_wraps_the_latest_version() {
+        let up = Outcome::UpToDate {
+            current: Version::new(5, 3, 0),
+            latest: None,
+        };
+        assert_eq!(up.report(), "RustMusic 5.3.0 is up to date.");
+    }
+}

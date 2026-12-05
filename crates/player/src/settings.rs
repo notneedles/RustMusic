@@ -48,6 +48,8 @@ pub struct Settings {
     pub repeat: RepeatMode,
     /// Whether the music folder is watched and scanned again by itself after changes.
     pub auto_scan: bool,
+    /// Whether a new version is looked for (and installed) a few seconds after each start.
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
@@ -61,6 +63,7 @@ impl Default for Settings {
             shuffle: false,
             repeat: RepeatMode::Off,
             auto_scan: true,
+            auto_update: true,
         }
     }
 }
@@ -208,6 +211,7 @@ mod tests {
             shuffle: true,
             repeat: RepeatMode::One,
             auto_scan: false,
+            auto_update: false,
         };
         settings.save(&path).unwrap();
         let (read, warning) = Settings::load(&path);
@@ -219,6 +223,7 @@ mod tests {
         assert!(text.contains("\"theme\": \"light\""), "{text}");
         assert!(text.contains("\"repeat\": \"one\""), "{text}");
         assert!(text.contains("\"auto_scan\": false"), "{text}");
+        assert!(text.contains("\"auto_update\": false"), "{text}");
     }
 
     #[test]
@@ -261,6 +266,24 @@ mod tests {
         assert!(settings.auto_scan);
         assert!(settings.shuffle);
         assert_eq!(settings.theme, Theme::Light);
+    }
+
+    #[test]
+    fn a_settings_file_of_an_older_version_turns_automatic_updates_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        // The settings file of 5.2.0, without `auto_update`.
+        std::fs::write(
+            &path,
+            r#"{"music_folder": "/music", "online": true, "theme": "dark", "volume": 0.5,
+                "muted": false, "shuffle": false, "repeat": "off", "auto_scan": false}"#,
+        )
+        .unwrap();
+        let (settings, warning) = Settings::load(&path);
+        assert_eq!(warning, None);
+        assert!(settings.auto_update);
+        assert!(!settings.auto_scan);
+        assert!(Settings::default().auto_update, "on by default");
     }
 
     #[test]

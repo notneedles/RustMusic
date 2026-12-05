@@ -14,13 +14,15 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Key, Modifiers, Role};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use rustmusic_player::app::{AppOptions, Page, PlayerApp};
 use rustmusic_player::fixture;
 use rustmusic_player::media::{FakeMediaControls, MediaCommand};
 use rustmusic_player::playback::Status;
 use rustmusic_player::settings::{AppPaths, Settings, Theme};
 use rustmusic_player::testing::{FakeLog, FakeOutput};
+use rustmusic_player::update::state::UpdateEvent;
+use rustmusic_player::update::{CannotInstall, Outcome, Progress, RestartPlan, Version};
 use rustmusic_player::views::TrackColumn;
 use rustmusic_player::watcher::{ScanTiming, WatchProblem};
 
@@ -86,6 +88,7 @@ fn harness_with(
                 shuffle_seed: Some(7),
                 media: None,
                 scan_timing: ScanTiming::default(),
+                updates_allowed: false,
             };
             configure(&mut options);
             PlayerApp::new(&cc.egui_ctx, options)
@@ -1156,4 +1159,141 @@ fn the_system_media_controls_drive_playback_and_see_what_plays() {
         calls(&log),
         ["start 01.wav", "pause", "start 02.wav", "pause", "resume"]
     );
+}
+
+/// A result of the update check, as the background check sends it.
+fn send_update(harness: &mut Harness<'_, PlayerApp>, event: UpdateEvent) {
+    harness.state().update_sender().send(event).unwrap();
+    harness.step();
+    harness.run_ok();
+}
+
+fn installed_9_9_9() -> UpdateEvent {
+    UpdateEvent::Finished(Outcome::Installed {
+        version: Version::new(9, 9, 9),
+        restart: RestartPlan {
+            program: PathBuf::from("/nowhere/rustmusic"),
+            bundle: None,
+        },
+    })
+}
+
+fn is_disabled(harness: &Harness<'_, PlayerApp>, label: &str) -> bool {
+    button(harness, label).accesskit_node().is_disabled()
+}
+
+#[test]
+fn the_updates_section_shows_where_updates_are() {
+    let (fixture, mut harness, _log) = loaded();
+    open_page(&mut harness, "Settings");
+    harness.get_by_label("Updates").scroll_to_me();
+    harness.run_ok();
+    let running = env!("CARGO_PKG_VERSION");
+    harness.get_by_label(&format!(
+        "RustMusic {running} has not looked for a new version yet."
+    ));
+    assert!(!is_disabled(&harness, "Check now"));
+    assert!(harness.query_by_label("Open the releases page").is_none());
+    assert!(harness.query_by_label("Restart now").is_none());
+
+    // On by default; turning it off is remembered.
+    let switch = "Update automatically";
+    assert!(harness.state().settings().auto_update);
+    harness
+        .get_by_role_and_label(Role::CheckBox, switch)
+        .scroll_to_me();
+    harness.run_ok();
+    harness
+        .get_by_role_and_label(Role::CheckBox, switch)
+        .click();
+    harness.run_ok();
+    assert!(!harness.state().settings().auto_update);
+    let (saved, _) = Settings::load(fixture.paths.settings_file.as_ref().unwrap());
+    assert!(!saved.auto_update, "remembered");
+
+    // While a check runs, Check now waits.
+    send_update(
+        &mut harness,
+        UpdateEvent::Progress(Progress::Downloading(Version::new(5, 9, 0))),
+    );
+    harness.get_by_label("Downloading 5.9.0…");
+    assert!(is_disabled(&harness, "Check now"));
+
+    send_update(
+        &mut harness,
+        UpdateEvent::Finished(Outcome::UpToDate {
+            current: Version::parse(running).unwrap(),
+            latest: Version::parse(running),
+        }),
+    );
+    harness.get_by_label(&format!("RustMusic {running} is up to date."));
+    assert!(!is_disabled(&harness, "Check now"));
+
+    // Offline: said in the status line only, without a notice.
+    send_update(
+        &mut harness,
+        UpdateEvent::Finished(Outcome::CouldNotCheck {
+            error: "no connection".to_owned(),
+        }),
+    );
+    harness.get_by_label("Could not look for a new version. Is this computer online?");
+    assert!(harness.state().notices().is_empty());
+    assert!(!harness.state().update_notice_visible());
+
+    // A folder that cannot be written: the releases page is offered.
+    send_update(
+        &mut harness,
+        UpdateEvent::Finished(Outcome::Available {
+            version: Version::new(5, 9, 0),
+            reason: CannotInstall::NotWritable,
+        }),
+    );
+    harness.get_by_label("5.9.0 is available, but RustMusic cannot write to its folder.");
+    button(&harness, "Open the releases page").scroll_to_me();
+    harness.run_ok();
+    button(&harness, "Open the releases page").click();
+    harness.run_ok();
+    assert!(!harness.state().update_notice_visible());
+
+    // Installed: Restart now, and no second check before the restart.
+    send_update(&mut harness, installed_9_9_9());
+    harness.get_by_label("9.9.9 is installed. Restart RustMusic to use it.");
+    assert!(is_disabled(&harness, "Check now"));
+    let restart_buttons = harness.query_all_by_role_and_label(Role::Button, "Restart now");
+    assert_eq!(
+        restart_buttons.count(),
+        2,
+        "in the section and in the notice"
+    );
+    assert!(harness.query_by_label("Open the releases page").is_none());
+}
+
+#[test]
+fn the_installed_notice_offers_a_restart_or_later() {
+    let (_fixture, mut harness, _log) = loaded();
+    send_update(&mut harness, installed_9_9_9());
+    assert!(harness.state().update_notice_visible());
+    let notice = harness.get_by_label("RustMusic 9.9.9 is installed.").rect();
+    // Above the floating player: the playback controls stay free.
+    let play = button(&harness, "Play").rect();
+    assert!(notice.bottom() < play.top(), "{notice:?} {play:?}");
+
+    button(&harness, "Later").click();
+    harness.run_ok();
+    assert!(!harness.state().update_notice_visible());
+    assert!(
+        harness
+            .query_by_label("RustMusic 9.9.9 is installed.")
+            .is_none()
+    );
+    assert!(!harness.state().restart_requested());
+    // The settings still say it.
+    open_page(&mut harness, "Settings");
+    harness.get_by_label("9.9.9 is installed. Restart RustMusic to use it.");
+
+    let (_fixture, mut harness, _log) = loaded();
+    send_update(&mut harness, installed_9_9_9());
+    button(&harness, "Restart now").click();
+    harness.run_ok();
+    assert!(harness.state().restart_requested());
 }

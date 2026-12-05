@@ -35,6 +35,7 @@ pub mod session;
 pub mod settings;
 pub mod testing;
 pub mod theme;
+pub mod update;
 pub mod views;
 pub mod watcher;
 pub mod widgets;
@@ -66,10 +67,17 @@ pub fn native_options(paths: &AppPaths) -> eframe::NativeOptions {
     }
 }
 
-/// Opens the window and runs the player until it is closed.
+/// Opens the window and runs the player until it is closed. When "Restart now" closed it after
+/// an update, the new program is started once the window loop has returned and the
+/// application is gone (on Linux the new copy can then take the media controls' name, which
+/// the old one held until then).
 pub fn run() -> ExitCode {
+    // What earlier updates left next to the program, removed quietly.
+    update::clean_leftovers_in_background();
     let paths = AppPaths::system();
     let window_options = native_options(&paths);
+    let restart = update::state::RestartSlot::default();
+    let app_restart = Arc::clone(&restart);
     let result = eframe::run_native(
         "RustMusic",
         window_options,
@@ -86,9 +94,24 @@ pub fn run() -> ExitCode {
             options.paths = paths;
             options.media =
                 media.map(|media| Box::new(media) as Box<dyn media::SystemMediaControls>);
-            Ok(Box::new(PlayerApp::new(&cc.egui_ctx, options)))
+            let mut app = PlayerApp::new(&cc.egui_ctx, options);
+            app.set_restart_slot(app_restart);
+            Ok(Box::new(app))
         }),
     );
+    let plan = restart
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    if let Some(plan) = plan
+        && let Err(error) = update::restart(&plan)
+    {
+        log::error!("cannot start {}: {error}", plan.program.display());
+        eprintln!(
+            "rustmusic: cannot start the new version ({}): {error}",
+            plan.program.display()
+        );
+    }
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
