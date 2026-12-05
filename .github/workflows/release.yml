@@ -1,13 +1,28 @@
 name: Release
 
-# A pushed tag that is a plain version number (for example 3.0.0) builds, tests and publishes
-# the binaries. A manual run (workflow_dispatch) is a dry run: it builds, tests and uploads the
-# archives as workflow artifacts but publishes nothing.
+# A pushed tag that is a plain version number (for example 5.0.0) builds, tests and publishes
+# the release archives. A manual run (workflow_dispatch) is a dry run: it builds, tests and
+# uploads the archives as workflow artifacts but publishes nothing; it can be limited to some
+# systems.
+#
+# Each archive holds both programs: `rustmusic`, the desktop player, and `rustmusic-server`,
+# the HTTP server, with the README, the licence, the changelog, `.env.example` and the licence
+# of the Inter font.
 on:
   push:
     tags:
       - "[0-9]+.[0-9]+.[0-9]+"
   workflow_dispatch:
+    inputs:
+      systems:
+        description: Systems to build (a manual run publishes nothing)
+        type: choice
+        options:
+          - all
+          - Linux only
+          - Windows only
+          - Linux and Windows
+        default: all
 
 permissions:
   contents: read
@@ -31,29 +46,59 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
+      linux: ${{ steps.systems.outputs.linux }}
+      windows: ${{ steps.systems.outputs.windows }}
+      macos: ${{ steps.systems.outputs.macos }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Read the version from Cargo.toml
+      - name: Read the version from the workspace's Cargo.toml
         id: version
         run: |
-          version=$(sed -n '/^\[package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p;}' Cargo.toml | head -n 1)
+          version=$(sed -n '/^\[workspace\.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p;}' Cargo.toml | head -n 1)
           if [ -z "$version" ]; then
-            echo "::error::cannot read the package version from Cargo.toml"
+            echo "::error::cannot read the version from [workspace.package] in Cargo.toml"
             exit 1
           fi
-          echo "Cargo.toml version: $version"
+          for manifest in crates/*/Cargo.toml; do
+            if ! grep -qx 'version.workspace = true' "$manifest"; then
+              echo "::error::$manifest does not take its version from the workspace"
+              exit 1
+            fi
+          done
+          echo "workspace version: $version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Check that the tag is the Cargo.toml version
+      - name: Check that the tag is the workspace version
         if: github.ref_type == 'tag'
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           if [ "$GITHUB_REF_NAME" != "$VERSION" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match the Cargo.toml version $VERSION"
+            echo "::error::tag $GITHUB_REF_NAME does not match the workspace version $VERSION"
             exit 1
           fi
+      - name: Choose the systems
+        id: systems
+        env:
+          SYSTEMS: ${{ inputs.systems }}
+        run: |
+          # A tag always builds everything; a manual run builds what was chosen.
+          choice=${SYSTEMS:-all}
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then choice=all; fi
+          case "$choice" in
+            "all") linux=true windows=true macos=true ;;
+            "Linux only") linux=true windows=false macos=false ;;
+            "Windows only") linux=false windows=true macos=false ;;
+            "Linux and Windows") linux=true windows=true macos=false ;;
+            *) echo "::error::unknown choice of systems: $choice"; exit 1 ;;
+          esac
+          echo "systems: $choice (Linux $linux, Windows $windows, macOS $macos)"
+          {
+            echo "linux=$linux"
+            echo "windows=$windows"
+            echo "macos=$macos"
+          } >> "$GITHUB_OUTPUT"
       - name: Extract the release notes from CHANGELOG.md
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -75,33 +120,146 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  build:
-    name: build (${{ matrix.target }})
+  linux:
+    name: build (Linux x86_64)
     needs: prepare
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-musl
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-          - os: macos-latest
-            target: aarch64-apple-darwin
+    if: needs.prepare.outputs.linux == 'true'
+    # The oldest Ubuntu image GitHub offers, so that the player, which links against glibc,
+    # runs on as many distributions as possible. The server is static (musl) anyway.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
     env:
-      TARGET: ${{ matrix.target }}
       VERSION: ${{ needs.prepare.outputs.version }}
+      MUSL: x86_64-unknown-linux-musl
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Install the musl C toolchain
-        if: runner.os == 'Linux'
+      - name: Install the system packages
         run: |
+          # musl for the static server; ALSA headers for the player's audio crates; Xvfb, the
+          # X keyboard library and Mesa (software Vulkan and OpenGL) to open the player's window
+          # without a screen; Noto fonts for the right-to-left layout test.
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends musl-tools
+          sudo apt-get install -y --no-install-recommends \
+            musl-tools libasound2-dev pkg-config \
+            xvfb libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri \
+            fonts-noto-core
+      - name: Show the system and its glibc
+        run: |
+          . /etc/os-release
+          echo "image: $ImageOS $ImageVersion ($PRETTY_NAME)"
+          echo "glibc: $(getconf GNU_LIBC_VERSION)"
+          ldd --version | head -n 1
+      - name: Install Rust
+        id: rust
+        run: |
+          rustup toolchain install stable --profile minimal --target "$MUSL"
+          rustup default stable
+          echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: release-linux-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            release-linux-${{ steps.rust.outputs.version }}-
+      - name: Test the workspace
+        run: cargo test --workspace --locked
+      - name: Test the server for musl
+        run: cargo test --locked -p rustmusic-server --target "$MUSL"
+      - name: Build
+        run: |
+          cargo build --release --locked -p rustmusic
+          cargo build --release --locked -p rustmusic-server --target "$MUSL"
+          player="$PWD/target/release/rustmusic"
+          server="$PWD/target/$MUSL/release/rustmusic-server"
+          ls -l "$player" "$server"
+          file "$player" "$server"
+          echo "PLAYER=$player" >> "$GITHUB_ENV"
+          echo "SERVER=$server" >> "$GITHUB_ENV"
+      - name: Show what the player needs to run
+        run: |
+          echo "--- shared libraries linked (readelf NEEDED)"
+          readelf -d "$PLAYER" | grep NEEDED
+          echo "--- ldd"
+          ldd "$PLAYER"
+          echo "--- newest glibc symbol version used"
+          objdump -T "$PLAYER" | grep -o 'GLIBC_[0-9.]*' | sort -u -V | tail -n 1
+      - name: Check that the server is statically linked
+        run: |
+          description=$(file -b "$SERVER")
+          echo "$description"
+          case "$description" in
+            *"statically linked"* | *"static-pie linked"*) ;;
+            *) echo "::error::rustmusic-server is not statically linked"; exit 1 ;;
+          esac
+          if ldd "$SERVER" 2>&1 | grep -q '=>'; then
+            echo "::error::rustmusic-server needs shared libraries"
+            ldd "$SERVER"
+            exit 1
+          fi
+      - name: Smoke test the server
+        run: .github/scripts/smoke-test-server.sh "$SERVER" "$VERSION"
+      - name: Self-test of the player under Xvfb
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          RUST_LOG: info
+        run: |
+          set +e
+          timeout 300 xvfb-run -a -s "-screen 0 1280x800x24" "$PLAYER" --self-test
+          status=$?
+          set -e
+          echo "exit status: $status"
+          if [ "$status" -ne 0 ]; then
+            echo "::error::the player's self-test failed (exit status $status)"
+            exit 1
+          fi
+      - name: Package
+        run: |
+          name="rustmusic-$VERSION-x86_64-unknown-linux-gnu"
+          mkdir -p "dist/$name"
+          cp "$PLAYER" "$SERVER" README.md LICENSE CHANGELOG.md .env.example \
+            assets/fonts/Inter-LICENSE.txt "dist/$name/"
+          cd dist
+          archive="$name.tar.gz"
+          tar -czf "$archive" "$name"
+          ls -l "$archive"
+          echo "ARCHIVE_NAME=$name" >> "$GITHUB_ENV"
+          echo "ARCHIVE=dist/$archive" >> "$GITHUB_ENV"
+      - name: Check the archive
+        run: |
+          .github/scripts/check-archive.sh "$ARCHIVE" "$ARCHIVE_NAME" \
+            x:rustmusic x:rustmusic-server README.md LICENSE CHANGELOG.md .env.example \
+            Inter-LICENSE.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ARCHIVE_NAME }}
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  windows:
+    name: build (Windows x86_64)
+    needs: prepare
+    if: needs.prepare.outputs.windows == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TARGET: x86_64-pc-windows-msvc
+      # The C runtime is linked into the programs, so they run on a Windows without the
+      # Visual C++ redistributable. Applied to the target only (every cargo command here
+      # passes --target), not to build scripts.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Install Rust
         id: rust
         run: |
@@ -115,114 +273,260 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: release-${{ matrix.target }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          key: release-windows-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            release-${{ matrix.target }}-${{ steps.rust.outputs.version }}-
-      - name: Test
-        run: cargo test --locked --target "$TARGET"
+            release-windows-${{ steps.rust.outputs.version }}-
+      - name: Test the workspace
+        run: cargo test --workspace --locked --target "$TARGET"
       - name: Build
-        run: cargo build --release --locked --target "$TARGET"
-      - name: Locate the binary
         run: |
-          binary="target/$TARGET/release/rustmusic"
-          if [ "$RUNNER_OS" = "Windows" ]; then binary="$binary.exe"; fi
-          test -f "$binary"
-          echo "BINARY=$PWD/$binary" >> "$GITHUB_ENV"
-          ls -l "$binary"
-          if command -v file >/dev/null; then file "$binary"; fi
-      - name: Check that the Windows executable carries the icon
-        if: runner.os == 'Windows'
+          cargo build --release --locked --workspace --target "$TARGET"
+          player="$PWD/target/$TARGET/release/rustmusic.exe"
+          server="$PWD/target/$TARGET/release/rustmusic-server.exe"
+          ls -l "$player" "$server"
+          echo "PLAYER=$player" >> "$GITHUB_ENV"
+          echo "SERVER=$server" >> "$GITHUB_ENV"
+      - name: Check that neither program needs the Visual C++ runtime
         run: |
-          # 7-Zip lists the resources of a PE file as .rsrc/<type>/<name> entries.
-          listing=$(7z l "$BINARY")
-          resources=$(printf '%s\n' "$listing" | grep -i '\.rsrc' || true)
-          printf '%s\n' "$resources"
-          if ! printf '%s\n' "$resources" | grep -q 'GROUP_ICON'; then
-            echo "::error::rustmusic.exe has no icon group resource"
+          installer="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+          vs=$("$installer" -latest -products '*' \
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath \
+            | tr -d '\r')
+          dumpbin=$(find "$(cygpath -u "$vs")/VC/Tools/MSVC" -path '*/bin/Hostx64/x64/dumpbin.exe' | head -n 1)
+          if [ -z "$dumpbin" ]; then
+            echo "::error::dumpbin.exe not found"
             exit 1
           fi
-          # 7-Zip shows the version information as .rsrc/version.txt.
-          if ! printf '%s\n' "$resources" | grep -qi 'version'; then
-            echo "::error::rustmusic.exe has no version information resource"
-            exit 1
-          fi
-          7z e -so "$BINARY" '.rsrc\version.txt' | tr -d '\000\r' | grep -E 'ProductName|FileDescription|FileVersion|ProductVersion' || true
-          echo "icon and version resources found"
-      - name: Check that the Linux binary is statically linked
-        if: runner.os == 'Linux'
-        run: |
-          description=$(file -b "$BINARY")
-          echo "$description"
-          case "$description" in
-            *"statically linked"* | *"static-pie linked"*) ;;
-            *) echo "::error::the Linux binary is not statically linked"; exit 1 ;;
-          esac
-          if ldd "$BINARY" 2>&1 | grep -q '=>'; then
-            echo "::error::the Linux binary needs shared libraries"
-            ldd "$BINARY"
-            exit 1
-          fi
-      - name: Smoke test the binary
-        run: |
-          set -u
-          work=$(mktemp -d)
-          cd "$work" # an empty folder, so no .env file is read
-          mkdir empty
-          folder="$work/empty"
-          if [ "$RUNNER_OS" = "Windows" ]; then folder=$(cygpath -w "$folder"); fi
-
-          echo "--- without configuration, online extras off"
-          python=python3
-          if [ "$RUNNER_OS" = "Windows" ]; then python=python; fi
-          port=$("$python" -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-          RUSTMUSIC_ONLINE=false RUSTMUSIC_PORT="$port" "$BINARY" > server.log 2>&1 &
-          pid=$!
-          stop() {
-            kill "$pid" 2>/dev/null || true
-            if [ "$RUNNER_OS" = "Windows" ]; then taskkill //F //IM rustmusic.exe >/dev/null 2>&1 || true; fi
-            wait "$pid" 2>/dev/null || true
-            echo "--- server log"
-            cat server.log
-          }
-          trap stop EXIT
-
-          url="http://127.0.0.1:$port"
-          for _ in $(seq 1 30); do
-            if curl -fsS -o /dev/null "$url/health" 2>/dev/null; then break; fi
-            sleep 1
+          for exe in "$PLAYER" "$SERVER"; do
+            name=$(basename "$exe")
+            dlls=$(MSYS_NO_PATHCONV=1 "$dumpbin" /nologo /dependents "$(cygpath -w "$exe")" \
+              | tr -d '\r' | sed -n 's/^ *\([^ ]*\.[dD][lL][lL]\)$/\1/p')
+            echo "--- $name imports:"
+            printf '%s\n' "$dlls"
+            if [ -z "$dlls" ]; then
+              echo "::error::cannot read the imports of $name"
+              exit 1
+            fi
+            if printf '%s\n' "$dlls" | grep -qi '^vcruntime'; then
+              echo "::error::$name needs the Visual C++ runtime (VCRUNTIME140.dll)"
+              exit 1
+            fi
           done
-          code=$(curl -sS -o health.json -w '%{http_code}' "$url/health")
-          body=$(cat health.json)
-          echo "GET /health: $code $body"
-          [ "$code" = "200" ]
-          [ "$body" = "{\"status\":\"ok\",\"version\":\"$VERSION\",\"online\":false}" ]
-
-          code=$(curl -sS -o host.json -w '%{http_code}' -H "Host: evil.example:$port" "$url/health")
-          echo "GET /health with a foreign Host: $code $(cat host.json)"
-          [ "$code" = "403" ]
-
-          code=$(curl -sS -o tracks.json -w '%{http_code}' -G --data-urlencode "path=$folder" "$url/tracks")
-          body=$(cat tracks.json)
-          echo "GET /tracks of an empty folder ($folder): $code $body"
-          [ "$code" = "200" ]
-          [ "$body" = '{"tracks":[],"skipped":[]}' ]
-          echo "smoke test passed"
+          echo "neither program refers to VCRUNTIME140.dll"
+      - name: Check that both executables carry the icon and the version
+        run: |
+          for exe in "$PLAYER" "$SERVER"; do
+            name=$(basename "$exe")
+            # 7-Zip lists the resources of a PE file as .rsrc/<type>/<name> entries.
+            resources=$(7z l "$exe" | grep -i '\.rsrc' || true)
+            echo "--- $name resources:"
+            printf '%s\n' "$resources"
+            if ! printf '%s\n' "$resources" | grep -q 'GROUP_ICON'; then
+              echo "::error::$name has no icon group resource"
+              exit 1
+            fi
+            # 7-Zip shows the version information as .rsrc/version.txt.
+            if ! printf '%s\n' "$resources" | grep -qi 'version'; then
+              echo "::error::$name has no version information resource"
+              exit 1
+            fi
+            info=$(7z e -so "$exe" '.rsrc\version.txt' | tr -d '\000\r')
+            printf '%s\n' "$info" | grep -E 'ProductName|FileDescription|FileVersion|ProductVersion' || true
+            if ! printf '%s\n' "$info" | grep -q "$VERSION"; then
+              echo "::error::the version information of $name does not name $VERSION"
+              exit 1
+            fi
+          done
+          echo "icon and version resources found in both programs"
+      - name: Smoke test the server
+        run: .github/scripts/smoke-test-server.sh "$SERVER" "$VERSION"
+      - name: Self-test of the player
+        env:
+          RUST_LOG: info
+        run: |
+          # The player is a window program (no console), so its output goes to a file.
+          set +e
+          timeout 300 "$PLAYER" --self-test > selftest.log 2>&1
+          status=$?
+          set -e
+          cat selftest.log
+          echo "exit status: $status"
+          if [ "$status" -ne 0 ]; then
+            echo "::error::the player's self-test failed (exit status $status)"
+            exit 1
+          fi
       - name: Package
         run: |
           name="rustmusic-$VERSION-$TARGET"
           mkdir -p "dist/$name"
-          cp "$BINARY" README.md LICENSE CHANGELOG.md .env.example "dist/$name/"
+          cp "$PLAYER" "$SERVER" README.md LICENSE CHANGELOG.md .env.example \
+            assets/fonts/Inter-LICENSE.txt "dist/$name/"
           cd dist
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            archive="$name.zip"
-            7z a -tzip "$archive" "$name" > /dev/null
-          else
-            archive="$name.tar.gz"
-            COPYFILE_DISABLE=1 tar -czf "$archive" "$name"
-          fi
+          archive="$name.zip"
+          7z a -tzip "$archive" "$name" > /dev/null
           ls -l "$archive"
           echo "ARCHIVE_NAME=$name" >> "$GITHUB_ENV"
           echo "ARCHIVE=dist/$archive" >> "$GITHUB_ENV"
+      - name: Check the archive
+        run: |
+          .github/scripts/check-archive.sh "$ARCHIVE" "$ARCHIVE_NAME" \
+            rustmusic.exe rustmusic-server.exe README.md LICENSE CHANGELOG.md .env.example \
+            Inter-LICENSE.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ARCHIVE_NAME }}
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  macos:
+    name: build (macOS Apple Silicon)
+    needs: prepare
+    if: needs.prepare.outputs.macos == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TARGET: aarch64-apple-darwin
+      # Rust's own minimum for Apple Silicon; written into Info.plist as well.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        id: rust
+        run: |
+          rustup toolchain install stable --profile minimal --target "$TARGET"
+          rustup default stable
+          echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: release-macos-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            release-macos-${{ steps.rust.outputs.version }}-
+      - name: Test the workspace
+        run: cargo test --workspace --locked --target "$TARGET"
+      - name: Build
+        run: |
+          cargo build --release --locked --workspace --target "$TARGET"
+          player="$PWD/target/$TARGET/release/rustmusic"
+          server="$PWD/target/$TARGET/release/rustmusic-server"
+          ls -l "$player" "$server"
+          file "$player" "$server"
+          echo "PLAYER=$player" >> "$GITHUB_ENV"
+          echo "SERVER=$server" >> "$GITHUB_ENV"
+      - name: Smoke test the server
+        run: .github/scripts/smoke-test-server.sh "$SERVER" "$VERSION"
+      - name: Build RustMusic.app
+        run: |
+          name="rustmusic-$VERSION-$TARGET"
+          app="dist/$name/RustMusic.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          cp "$PLAYER" "$app/Contents/MacOS/rustmusic"
+
+          # The icon: every size iconutil knows up to 256 pixels (the size of icon.png).
+          iconset="$RUNNER_TEMP/RustMusic.iconset"
+          rm -rf "$iconset"
+          mkdir "$iconset"
+          for size in 16 32 128 256; do
+            sips -z "$size" "$size" assets/icon.png --out "$iconset/icon_${size}x${size}.png" > /dev/null
+          done
+          for size in 16 32 128; do
+            double=$((size * 2))
+            sips -z "$double" "$double" assets/icon.png --out "$iconset/icon_${size}x${size}@2x.png" > /dev/null
+          done
+          ls -l "$iconset"
+          iconutil -c icns "$iconset" -o "$app/Contents/Resources/RustMusic.icns"
+
+          cat > "$app/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDevelopmentRegion</key>
+            <string>en</string>
+            <key>CFBundleDisplayName</key>
+            <string>RustMusic</string>
+            <key>CFBundleExecutable</key>
+            <string>rustmusic</string>
+            <key>CFBundleIconFile</key>
+            <string>RustMusic</string>
+            <key>CFBundleIdentifier</key>
+            <string>io.github.notneedles.rustmusic</string>
+            <key>CFBundleInfoDictionaryVersion</key>
+            <string>6.0</string>
+            <key>CFBundleName</key>
+            <string>RustMusic</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleShortVersionString</key>
+            <string>$VERSION</string>
+            <key>CFBundleVersion</key>
+            <string>$VERSION</string>
+            <key>LSApplicationCategoryType</key>
+            <string>public.app-category.music</string>
+            <key>LSMinimumSystemVersion</key>
+            <string>$MACOSX_DEPLOYMENT_TARGET</string>
+            <key>NSHighResolutionCapable</key>
+            <true/>
+            <key>NSHumanReadableCopyright</key>
+            <string>Copyright (c) 2023-2026 Needles. MIT License.</string>
+          </dict>
+          </plist>
+          EOF
+          plutil -lint "$app/Contents/Info.plist"
+          plutil -p "$app/Contents/Info.plist"
+
+          # Ad-hoc signature: not a Developer ID, but a valid, complete bundle signature.
+          codesign --force --sign - --timestamp=none "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign --display --verbose=2 "$app" 2>&1 | grep -E 'Identifier|Signature|Format'
+
+          cp "$SERVER" README.md LICENSE CHANGELOG.md .env.example \
+            assets/fonts/Inter-LICENSE.txt "dist/$name/"
+          codesign --verify --verbose=2 "dist/$name/rustmusic-server"
+          echo "ARCHIVE_NAME=$name" >> "$GITHUB_ENV"
+          echo "APP=$PWD/$app" >> "$GITHUB_ENV"
+      - name: Self-test of the player in the bundle
+        env:
+          RUST_LOG: info
+        run: |
+          set +e
+          "$APP/Contents/MacOS/rustmusic" --self-test &
+          pid=$!
+          # macOS has no `timeout`: stop the self-test after five minutes.
+          ( sleep 300; kill "$pid" 2>/dev/null ) &
+          watchdog=$!
+          wait "$pid"
+          status=$?
+          kill "$watchdog" 2>/dev/null
+          set -e
+          echo "exit status: $status"
+          if [ "$status" -ne 0 ]; then
+            echo "::error::the player's self-test failed (exit status $status)"
+            exit 1
+          fi
+      - name: Package
+        run: |
+          cd dist
+          archive="$ARCHIVE_NAME.tar.gz"
+          COPYFILE_DISABLE=1 tar -czf "$archive" "$ARCHIVE_NAME"
+          ls -l "$archive"
+          echo "ARCHIVE=dist/$archive" >> "$GITHUB_ENV"
+      - name: Check the archive
+        run: |
+          .github/scripts/check-archive.sh "$ARCHIVE" "$ARCHIVE_NAME" \
+            RustMusic.app/Contents/Info.plist x:RustMusic.app/Contents/MacOS/rustmusic \
+            RustMusic.app/Contents/Resources/RustMusic.icns \
+            RustMusic.app/Contents/_CodeSignature/CodeResources \
+            x:rustmusic-server README.md LICENSE CHANGELOG.md .env.example Inter-LICENSE.txt
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ env.ARCHIVE_NAME }}
@@ -234,7 +538,7 @@ jobs:
   release:
     name: publish the release
     if: github.ref_type == 'tag'
-    needs: [prepare, build]
+    needs: [prepare, linux, windows, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -249,6 +553,21 @@ jobs:
         with:
           name: release-notes
           path: notes
+      - name: Check that the three archives are there
+        working-directory: dist
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          ls -l
+          for archive in \
+            "rustmusic-$VERSION-x86_64-unknown-linux-gnu.tar.gz" \
+            "rustmusic-$VERSION-x86_64-pc-windows-msvc.zip" \
+            "rustmusic-$VERSION-aarch64-apple-darwin.tar.gz"; do
+            if [ ! -f "$archive" ]; then
+              echo "::error::$archive is missing"
+              exit 1
+            fi
+          done
       - name: Write SHA256SUMS.txt
         working-directory: dist
         run: |

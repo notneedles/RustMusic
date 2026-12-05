@@ -3,7 +3,10 @@
 //!
 //! The fonts are the Noto fonts of the `fonts-noto-core` package, which CI installs. Without
 //! them the test fails (it does not skip), so that a missing font cannot hide a regression.
+//! It only runs on Linux, where the workflows install those fonts; the layout code it checks
+//! is the same on every system.
 
+#![cfg(target_os = "linux")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

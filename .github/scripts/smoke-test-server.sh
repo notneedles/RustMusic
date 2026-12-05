@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Smoke test of a built rustmusic-server: started with no configuration except
+# RUSTMUSIC_ONLINE=false and a free port, it must answer /health with the expected version,
+# refuse a foreign Host header and list an empty folder.
+#
+# Usage: smoke-test-server.sh <path to rustmusic-server> <expected version>
+set -euo pipefail
+
+binary=$1
+version=$2
+work=$(mktemp -d)
+cd "$work" # an empty folder, so no .env file is read
+mkdir empty
+folder="$work/empty"
+if [ "${RUNNER_OS:-}" = "Windows" ]; then folder=$(cygpath -w "$folder"); fi
+
+echo "--- without configuration, online extras off"
+python=python3
+if [ "${RUNNER_OS:-}" = "Windows" ]; then python=python; fi
+port=$("$python" -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+RUSTMUSIC_ONLINE=false RUSTMUSIC_PORT="$port" "$binary" > server.log 2>&1 &
+pid=$!
+stop() {
+  kill "$pid" 2>/dev/null || true
+  if [ "${RUNNER_OS:-}" = "Windows" ]; then
+    taskkill //F //IM rustmusic-server.exe >/dev/null 2>&1 || true
+  fi
+  wait "$pid" 2>/dev/null || true
+  echo "--- server log"
+  cat server.log
+}
+trap stop EXIT
+
+url="http://127.0.0.1:$port"
+for _ in $(seq 1 30); do
+  if curl -fsS -o /dev/null "$url/health" 2>/dev/null; then break; fi
+  sleep 1
+done
+code=$(curl -sS -o health.json -w '%{http_code}' "$url/health")
+body=$(cat health.json)
+echo "GET /health: $code $body"
+[ "$code" = "200" ]
+[ "$body" = "{\"status\":\"ok\",\"version\":\"$version\",\"online\":false}" ]
+
+code=$(curl -sS -o host.json -w '%{http_code}' -H "Host: evil.example:$port" "$url/health")
+echo "GET /health with a foreign Host: $code $(cat host.json)"
+[ "$code" = "403" ]
+
+code=$(curl -sS -o tracks.json -w '%{http_code}' -G --data-urlencode "path=$folder" "$url/tracks")
+body=$(cat tracks.json)
+echo "GET /tracks of an empty folder ($folder): $code $body"
+[ "$code" = "200" ]
+[ "$body" = '{"tracks":[],"skipped":[]}' ]
+echo "smoke test passed"
