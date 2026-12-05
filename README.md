@@ -1147,8 +1147,8 @@ GitHub Actions:
     refers to `VCRUNTIME140.dll`), a check of the icon and version information of both, the
     smoke test and the self-test.
   - macOS on Apple Silicon: the tests, `RustMusic.app` (with `Info.plist`, an icon made from
-    `assets/icon.png`, and an ad-hoc signature), the smoke test and the self-test of the
-    bundled player.
+    `assets/icon-1024.png` with every size up to 1024 pixels, checked, and an ad-hoc
+    signature), the smoke test and the self-test of the bundled player.
 
   On each system the update test against a fake GitHub runs with the other tests (on Windows
   it shows that a running `rustmusic.exe` is replaced), and the shipped player is run with

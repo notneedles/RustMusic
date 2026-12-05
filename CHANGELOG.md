@@ -8,8 +8,8 @@ versions without a changelog.
 
 ## [5.3.2] - 2026-12-05
 
-Clickable things look clickable, album and artist pages scroll as one piece, and scroll bars
-keep out of the way. The server, its routes and its answers are unchanged.
+Clickable things look clickable, album and artist pages scroll as one piece, scroll bars keep
+out of the way, and the logo smiles. The server, its routes and its answers are unchanged.
 
 ### Changed
 
@@ -28,6 +28,8 @@ keep out of the way. The server, its routes and its answers are unchanged.
 - **Scroll bars are thinner and quieter, and sit at the edge of the page**, clear of the rows
   and cards (in the queue, at the edge of its panel). They show while the pointer is over the
   list or it scrolls, and fade away otherwise.
+- **A new logo**: the same character, now smiling. On macOS the application's icon now has
+  every size up to 1024 pixels, so it is sharp in the Dock.
 
 ## [5.3.1] - 2026-12-05
 
