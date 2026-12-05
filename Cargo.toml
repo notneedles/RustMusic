@@ -1,24 +1,39 @@
 [package]
-name = "n"
-version = "2.7.5"
-edition = "2021"
-description = "Music app in Rust"
+name = "rustmusic"
+version = "3.0.0"
+edition = "2024"
+rust-version = "1.100"
+description = "HTTP API that scans a local music folder and enriches the tracks with Spotify metadata"
 authors = ["Needles"]
-repository = "https://github.com/notneedles/RustMusic" 
+license = "MIT"
+repository = "https://github.com/notneedles/RustMusic"
+readme = "README.md"
+keywords = ["music", "spotify", "actix-web", "audio-tags"]
+categories = ["multimedia::audio", "web-programming::http-server"]
 
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+[lib]
+name = "rustmusic"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rustmusic"
+path = "src/main.rs"
 
 [dependencies]
-actix-web = "4.4.0"
-actix-cors = "0.6.4"
-uuid = { version = "1.4.1", features = ["v4"] }
-audiotags = "0.4.1"
-base64 = "0.21.3"
-image = "0.24.7"
-serde = { version = "1.0.188", features = ["derive"] }
-serde_json = "1.0.105"
-reqwest = "0.11.20"
-dotenv = "0.15.0"
-tokio = {version = "1.32.0", features = ["full"]}
-percent-encoding = "2.3.0"
-rusqlite = { version = "0.29.0", features = ["bundled"] }
+actix-cors = "0.7.2"
+actix-web = { version = "4.21.0", default-features = false, features = ["macros"] }
+dotenvy = "0.15.7"
+env_logger = "0.11.12"
+futures-util = "0.3.34"
+log = "0.4.35"
+lofty = "0.25.5"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "query", "form"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["sync", "time"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
+wiremock = "0.6.5"

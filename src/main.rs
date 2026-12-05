@@ -1,57 +1,52 @@
-mod api {
-    pub mod spotify;
-}
+use std::net::TcpListener;
+use std::process::ExitCode;
 
-mod data {
-    pub mod models;
-    pub mod utils;
-}
+use rustmusic::Config;
 
-mod controllers {
-    pub mod home;
-    pub mod tracks;
-}
+fn main() -> ExitCode {
+    if let Err(error) = dotenvy::dotenv()
+        && !error.not_found()
+    {
+        eprintln!("rustmusic: cannot read the .env file: {error}");
+        return ExitCode::FAILURE;
+    }
 
-mod settings {
-    pub mod env;
-}
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
-use api::spotify::{spotify_get, spotify_search};
-use controllers::{
-    home::get_home,
-    tracks::{get_albums, get_artists, get_tracks},
-};
+    let config = match Config::from_env() {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("rustmusic: invalid configuration: {error}");
+            eprintln!("rustmusic: see .env.example for the available settings");
+            return ExitCode::FAILURE;
+        }
+    };
 
-use actix_cors::Cors;
-use actix_web::{http, web, App, HttpServer};
+    let listener = match TcpListener::bind((config.host.as_str(), config.port)) {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!(
+                "rustmusic: cannot listen on {}:{}: {error}",
+                config.host, config.port
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    match listener.local_addr() {
+        Ok(address) => log::info!(
+            "RustMusic {} listening on http://{address}",
+            env!("CARGO_PKG_VERSION")
+        ),
+        Err(error) => log::warn!("cannot read the listening address: {error}"),
+    }
 
-#[actix_web::main]
-async fn main() -> std::io::Result<()> {
-    HttpServer::new(|| {
-        let cors = Cors::default()
-            .allowed_origin("http://localhost:3000")
-            .allowed_methods(vec!["GET"])
-            .allowed_headers(vec![http::header::AUTHORIZATION, http::header::ACCEPT])
-            .allowed_header(http::header::CONTENT_TYPE)
-            .max_age(3600);
-
-        App::new()
-            .wrap(cors)
-            .configure(spotify_routes) // Spotify Routes
-            .service(get_home)
-    })
-    .bind(("127.0.0.1", 8080))?
-    .run()
-    .await
-}
-
-fn spotify_routes(cfg: &mut web::ServiceConfig) {
-    cfg.service(
-        web::scope("/spotify")
-            .service(get_tracks)
-            .service(get_albums)
-            .service(get_artists)
-            .service(spotify_get)
-            .service(spotify_search),
-    );
+    let result = actix_web::rt::System::new()
+        .block_on(async move { rustmusic::run(config, listener)?.await });
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("rustmusic: server error: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
