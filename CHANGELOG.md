@@ -6,6 +6,52 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 uses version numbers of the form `MAJOR.MINOR.PATCH`. Versions before 3.0.0 were development
 versions without a changelog.
 
+## [5.1.0] - 2026-12-05
+
+A new look for the player: floating rounded panels, a home page with what you added last, a
+floating player at the bottom of the page and a menu on every track. The server, its routes
+and its answers are unchanged.
+
+### Added
+
+- **Home**, the page the player now opens on: shelves of the albums added last (large covers
+  that scroll sideways), the newest tracks (one to three columns, depending on the width of
+  the window) and the artists of the newest albums (round pictures made from their covers).
+  The arrow after each heading opens the whole list.
+- **Recently Added** in the sidebar: every album as a grid, the one with the newest file first.
+  "Recently added" means the newest file modification time, which the scan already read; it is
+  now kept with the library.
+- A menu on every track row: a button with three dots at the end of the row (shown under the
+  pointer and on the selected row), or a right click on the row. It has **Play**, **Play
+  Next** (after the track that plays, with shuffle on or off), **Add to Queue** (at the end),
+  **Go to Album** and **Go to Artist**. With an empty queue, Play Next and Add to Queue start
+  the track at once; otherwise a short notice says what was queued.
+- Round pictures for artists on the artists page and the artist pages: the cover of their
+  newest album, or their initial.
+
+### Changed
+
+- The player bar is now a floating rounded player, centred at the bottom of the page, with the
+  page scrolling under it. Shuffle, previous, play or pause, next and repeat are on its left;
+  the cover, title, artist and album of the track in the middle; mute, the volume line and the
+  queue button on its right. In a narrow window the volume line, then shuffle and repeat, are
+  left out.
+- The position is a thin line along the bottom of the track in the middle of the player: click
+  or drag it to seek. The elapsed and total times show while the pointer is on the line,
+  instead of always.
+- The sidebar and the queue (**Playing Next**) are floating rounded panels. The sidebar lists
+  Home, then Recently Added, Artists, Albums and Tracks under "Library", without the counts
+  next to them; the numbers of tracks and albums stay at its bottom.
+- Escape first closes an open menu, and only then goes back; Enter does not play the selected
+  track while a menu is open.
+- Larger page titles, more space around the content, and small headings in sentence case
+  ("Now playing", the settings groups, the columns of the tracks table) instead of capitals.
+- The grey text is a little lighter in the dark theme and a little darker in the light theme,
+  and the warning colour of the light theme is darker, so that they stay readable on the new
+  surfaces. The sidebar of the dark theme is a little lighter than the page.
+
+The settings file, the library cache and the saved covers of 5.0.0 are used as they are.
+
 ## [5.0.0] - 2026-12-05
 
 RustMusic is now a desktop music player. `rustmusic` opens a window that shows the albums,
@@ -290,6 +336,7 @@ albums and artists stay the ones of the 2.x versions, but several answers change
   (`RUSTMUSIC_HOST`) to serve other host names.
 - `GET /` returns a different welcome message and a `version` field.
 
+[5.1.0]: https://github.com/notneedles/RustMusic/releases/tag/5.1.0
 [5.0.0]: https://github.com/notneedles/RustMusic/releases/tag/5.0.0
 [4.0.0]: https://github.com/notneedles/RustMusic/releases/tag/4.0.0
 [3.0.0]: https://github.com/notneedles/RustMusic/releases/tag/3.0.0

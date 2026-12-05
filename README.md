@@ -3,14 +3,14 @@
 <img src="assets/icon.png" alt="RustMusic icon" width="128">
 
 RustMusic is a desktop music player for the music files on your computer. You choose a
-folder, and it shows your albums, artists and tracks and plays them. It needs no account and
-no key, and it works offline.
+folder, and it shows what you added last, your albums, artists and tracks, and plays them. It
+needs no account and no key, and it works offline.
 
 For people who want an HTTP interface instead, the download also contains
 `rustmusic-server`, a small local server that serves the same music folder as JSON, images and
 audio.
 
-![The albums page of RustMusic in the dark theme](docs/screenshots/albums.png)
+![The home page of RustMusic in the dark theme: the albums added last, the newest tracks and the floating player](docs/screenshots/home.png)
 
 The albums in the screenshots are generated sample data: invented names with generated covers
 and sounds.
@@ -133,16 +133,44 @@ Files that have a music extension but cannot be read (damaged, or not really in 
 their name says) are left out. The sidebar then says, for example, "2 files could not be
 read"; click it to see which files and why.
 
+### The sidebar and the home page
+
+The sidebar is a rounded panel on the left. From top to bottom it has the search field,
+**Home**, then under **Library**: **Recently Added**, **Artists**, **Albums** and **Tracks**.
+At the bottom are the numbers of tracks and albums (or the progress of a scan), the link to
+the files that could not be read when there are any, and **Settings**.
+
+Once the library is loaded, the player opens on **Home**, which shows what you added last in
+three shelves:
+
+- **Recently Added**: up to 12 albums as large covers, the newest first, in a row that
+  scrolls sideways. Above each cover are the genre and year, the title and the artist. Click
+  an album to open it, or the play button that shows when you hover over its cover to play
+  it.
+- **Tracks**: the newest tracks, four rows of one to three columns depending on the width of
+  the window. Double-click one (or select it and press Enter) to play it; the tracks added
+  before it are queued after it.
+- **Artists**: up to 12 artists who have an album, the artist of the newest album first, as
+  round pictures (the cover of their newest album, or their initial when it has no cover), in
+  a row that scrolls sideways. Click one to open their page.
+
+The arrow after each heading opens the whole list: the Recently Added page, the tracks table
+or the artists.
+
+"Recently added" means the newest file modification time. An album counts from the newest of
+its files. Files that were copied or restored without keeping their times count as new.
+
 ### Albums, artists and tracks
 
-The sidebar has three lists, with their counts:
-
-- **Albums**: a grid of covers. Click an album to open its page, with its tracks by disc and
-  track number, **Play** and **Shuffle** buttons, and the colour of its cover behind the
-  header. Hover over a cover to show its play button. Click the artist's name on an album page
-  to open the artist.
-- **Artists**: everyone named in an artist or album-artist tag. An artist's page lists their
-  albums, then their tracks without an album, with a **Play** button that plays all of them.
+- **Recently Added**: all albums as a grid of covers, the one with the newest file first.
+- **Artists**: everyone named in an artist or album-artist tag, with a round picture (the
+  cover of their newest album, or their initial when there is none). An artist's page
+  lists their albums, then their tracks without an album, with a **Play** button that plays
+  all of them.
+- **Albums**: a grid of covers, ordered by artist, then name. Click an album to open its page,
+  with its tracks by disc and track number, **Play** and **Shuffle** buttons, and the colour
+  of its cover behind the header. Hover over a cover to show its play button. Click the
+  artist's name on an album page to open the artist.
 - **Tracks**: a table of every track. Click a column header (Title, Artist, Album, Duration)
   to sort by it; click it again to reverse the order.
 
@@ -150,37 +178,78 @@ Albums and artists are built from the tags of the files, the same way as in the 
 [How albums and artists are built](#how-albums-and-artists-are-built)). A track without an
 album tag is not in any album, but it is in the tracks table and on its artist's page.
 
-The back arrow at the top left (or Escape) goes back from an album or artist page.
+The back arrow at the top left (or Escape) goes back to the page you came from, for example
+from an album or artist page.
 
 ### Search
 
 Type in the search field at the top of the sidebar. The page then shows the artists, albums
-and tracks that match. Case is ignored, and any part of a title or name matches: tracks match
+and tracks that match (typing on an album, artist or settings page goes to the results). Case is ignored, and any part of a title or name matches: tracks match
 on their title, artist, album or album artist. Up to 100 matching tracks are shown. Clear the
 field, or click a list in the sidebar, to leave the search.
 
-### Playing music and the queue
+### Playing music
 
 - Double-click a track to play it, or click it once to select it and press Enter.
 - Playing a track queues the rest of the list it is in: the rest of the album, of the
-  artist's tracks, of the tracks table in its current order, or of the search results.
-- The bar at the bottom has previous, play or pause, and next; a line to see and change the
-  position in the track; and the volume, a mute button and a button that shows the queue.
-  Previous restarts the track when it has played for three seconds or more, and goes to the
-  previous track before that.
-- The queue panel, **Playing Next**, shows the track that plays and the tracks after it.
-  Double-click one to play it.
-- Click the cover or title in the bar to open the album of the track that plays.
+  artist's tracks, of the tracks table in its current order, of the search results, or of the
+  newest tracks on the home page. It replaces what was queued before.
+- Click the cover or title in the player to open the album of the track that plays.
 
-Sound goes to the computer's default sound device. When there is none, the bar says "No audio
-device found"; RustMusic looks for a device again each time you start a track, so headphones
-or speakers connected later work without a restart. Tracks in a format that cannot be
-played (see [Audio formats](#audio-formats)) are shown in a fainter colour and are skipped
+### The floating player
+
+The player is a rounded bar that floats at the bottom of the page, centred on it; the page
+scrolls under it, and every page leaves room at its end so its last row can be scrolled out
+from under it.
+
+- On the left: shuffle, previous, play or pause, next, and repeat. Previous restarts the track
+  when it has played for three seconds or more, and goes to the previous track before that.
+- In the middle: the cover, the title, and the artist and album of the track that plays, with
+  a thin line along the bottom that shows the position. Click the line to jump to that point,
+  or drag along it. While the pointer is on the line (or you drag it), the line gets thicker
+  and the elapsed and total times show at the end of the title line. The position can be
+  changed while a track plays or is paused, when its length is known.
+- On the right: mute, the volume line, and the button that shows or hides the queue.
+
+In a narrow window the player gets narrower too: the volume line is left out first (the mute
+button stays), then shuffle and repeat.
+
+Sound goes to the computer's default sound device. When there is none, the player says "No
+audio device found"; RustMusic looks for a device again each time you start a track, so
+headphones or speakers connected later work without a restart. Tracks in a format that cannot
+be played (see [Audio formats](#audio-formats)) are shown in a fainter colour and are skipped
 with a short message.
+
+### The queue
+
+The queue button on the right of the player opens **Playing Next**, a rounded panel on the
+right of the window. It shows the track that plays and the tracks after it, in the order they
+will play. Double-click one to play it. The button shows a dot while the panel is open.
+
+### The track menu
+
+Every track row (on album and artist pages, in the tracks table, in search results and on the
+home page) has a button with three dots at its right end. It shows when the pointer is on the
+row and on the selected row. Click it, or right-click the row, to open a menu:
+
+- **Play**: plays the track and queues the rest of its list, like a double-click.
+- **Play Next**: puts the track right after the one that plays, without interrupting it (with
+  shuffle on too).
+- **Add to Queue**: puts the track at the end of the queue.
+- **Go to Album**: opens the track's album. It is only there when the track has an album.
+- **Go to Artist**: opens the page of the track's artist (or album artist). It is only there
+  when the track has one.
+
+When the queue is empty, **Play Next** and **Add to Queue** start playing the track at once.
+Otherwise a short notice above the player says that the track will play next or was added to
+the queue. When playback stopped at the end of the queue, the added track waits there: press
+next to hear it.
+
+Click outside the menu or press Escape to close it.
 
 ### Shuffle and repeat
 
-The two small buttons on both sides of the play controls are shuffle and repeat.
+Shuffle is the first button on the left of the player, repeat the last of the play controls.
 
 - **Shuffle** plays the queue in a random order. Turning it on keeps the current track and
   shuffles the ones after it; turning it off goes back to the list order. The **Shuffle**
@@ -194,9 +263,9 @@ The two small buttons on both sides of the play controls are shuffle and repeat.
 | Key | What it does |
 | --- | ------------ |
 | Space | Play or pause (not while you type in a field) |
-| Enter | Play the selected track |
+| Enter | Play the selected track (not while a menu is open) |
 | Ctrl+F (Cmd+F on macOS) | Go to the search field |
-| Escape | Go back from an album or artist page |
+| Escape | Close the open menu; otherwise go back to the previous page |
 
 ### Settings and themes
 
@@ -209,9 +278,11 @@ The two small buttons on both sides of the play controls are shuffle and repeat.
 - **Appearance**: a dark theme (the default) and a light theme.
 - **About**: the version and the credits.
 
-![An album playing, with the queue open](docs/screenshots/album-playing.png)
+![An album playing in the dark theme, with the queue open](docs/screenshots/album-playing.png)
 
-![The albums page in the light theme](docs/screenshots/albums-light.png)
+![The tracks table with the menu of a track open: Play, Play Next, Add to Queue, Go to Album, Go to Artist](docs/screenshots/track-menu.png)
+
+![The home page in the light theme, with a track playing](docs/screenshots/home-light.png)
 
 The player remembers the folder, the online switch, the theme, the volume, mute, shuffle and
 repeat.
@@ -246,7 +317,7 @@ Only real images are shown (JPEG, PNG, GIF, WebP or BMP, recognised from their b
 What happens online, and when:
 
 - A cover is only looked for when an album or track without a cover of its own appears on
-  screen (in the grid, on a page, in the bar or in the queue). Scanning never uses the
+  screen (in the grid, on a page or a shelf, in the player or in the queue). Scanning never uses the
   network.
 - RustMusic sends the album's artist and name to the MusicBrainz web service
   (`musicbrainz.org`) to find the album, then downloads its front cover (500 pixels) from the
@@ -299,6 +370,11 @@ missing, damaged or made for another folder. All three can be deleted at any tim
 - No playlists, no editing of tags, no equalizer, and no media keys or system media controls.
   The sound device cannot be chosen: the default device is used.
 - Search shows at most 100 tracks.
+- The queue cannot be reordered, and tracks cannot be removed from it.
+- "Recently added" follows the files' modification times: files copied without their times
+  count as new, and a tag edit that changes a file makes it new again.
+- The floating player is nearly opaque: what scrolls under it shows through only a little,
+  without blur.
 - The Linux archive has no menu entry, and on Wayland the window may show a generic icon.
 
 ## The server: rustmusic-server
@@ -333,7 +409,7 @@ run the server must start `rustmusic-server` now (see [CHANGELOG.md](CHANGELOG.m
    .\rustmusic-server.exe      # Windows
    ```
 
-   It logs `RustMusic 5.0.0 listening on http://127.0.0.1:8080` and runs until you stop it
+   It logs `RustMusic 5.1.0 listening on http://127.0.0.1:8080` and runs until you stop it
    (Ctrl+C). That is all: no setting is required.
 3. Ask for the tracks of a music folder:
 
@@ -379,7 +455,7 @@ All routes answer `GET` requests. Lists and errors are JSON with `snake_case` fi
 | Route      | Parameters                                   | Answer |
 | ---------- | -------------------------------------------- | ------ |
 | `/`        | none                                         | Welcome message and version. |
-| `/health`  | none                                         | `{"status": "ok", "version": "5.0.0", "online": true}` |
+| `/health`  | none                                         | `{"status": "ok", "version": "5.1.0", "online": true}` |
 | `/favicon.ico` | none                                     | The RustMusic icon (`image/x-icon`). |
 | `/tracks`  | `path`: folder                               | The tracks of the folder and the files that could not be read. |
 | `/albums`  | `path`: folder                               | The albums of the folder and the files that could not be read. |
@@ -400,10 +476,10 @@ curl http://127.0.0.1:8080/
 ```
 
 ```json
-{ "message": "Welcome to RustMusic 5.0.0", "version": "5.0.0" }
+{ "message": "Welcome to RustMusic 5.1.0", "version": "5.1.0" }
 ```
 
-`/health` answers `{"status": "ok", "version": "5.0.0", "online": true}`, where `online` says
+`/health` answers `{"status": "ok", "version": "5.1.0", "online": true}`, where `online` says
 whether the online extras are turned on. It never contacts anything.
 
 `/favicon.ico` answers the RustMusic icon, so a browser tab pointed at the server shows it. It
@@ -694,7 +770,7 @@ Two things can use the internet, and only when they are asked for: step 3 of `/c
 - **To whom.** Search requests go to the MusicBrainz web service (`musicbrainz.org`); cover
   images come from the Cover Art Archive (`coverartarchive.org`, which redirects to the
   Internet Archive where the images are stored). Neither needs a key or an account. Every
-  request carries the User-Agent `RustMusic/5.0.0 ( https://github.com/notneedles/RustMusic )`,
+  request carries the User-Agent `RustMusic/5.1.0 ( https://github.com/notneedles/RustMusic )`,
   as MusicBrainz asks.
 - **One request per second.** MusicBrainz asks every application to send at most one request
   per second, and blocks addresses that send more. The server sends at most one MusicBrainz
