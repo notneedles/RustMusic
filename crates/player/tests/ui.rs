@@ -17,10 +17,12 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use rustmusic_player::app::{AppOptions, Page, PlayerApp};
 use rustmusic_player::fixture;
+use rustmusic_player::media::{FakeMediaControls, MediaCommand};
 use rustmusic_player::playback::Status;
 use rustmusic_player::settings::{AppPaths, Settings, Theme};
 use rustmusic_player::testing::{FakeLog, FakeOutput};
 use rustmusic_player::views::TrackColumn;
+use rustmusic_player::watcher::{ScanTiming, WatchProblem};
 
 /// A generated library and the folders of one test run.
 struct Fixture {
@@ -58,6 +60,15 @@ fn write_settings(paths: &AppPaths, folder: Option<&Path>) {
 }
 
 fn make_harness(fixture: &Fixture, output: FakeOutput) -> Harness<'static, PlayerApp> {
+    harness_with(fixture, output, |_| {})
+}
+
+/// A harness whose options are changed by `configure` first.
+fn harness_with(
+    fixture: &Fixture,
+    output: FakeOutput,
+    configure: impl FnOnce(&mut AppOptions) + 'static,
+) -> Harness<'static, PlayerApp> {
     let paths = fixture.paths.clone();
     let picker_start = fixture.picker_start.clone();
     Harness::builder()
@@ -66,18 +77,42 @@ fn make_harness(fixture: &Fixture, output: FakeOutput) -> Harness<'static, Playe
         .with_step_dt(1.0 / 30.0)
         .allow_missing_glyphs()
         .build_eframe(move |cc| {
-            PlayerApp::new(
-                &cc.egui_ctx,
-                AppOptions {
-                    paths,
-                    output: Box::new(output),
-                    music_folder: None,
-                    picker_start: Some(picker_start),
-                    online_allowed: false,
-                    shuffle_seed: Some(7),
-                },
-            )
+            let mut options = AppOptions {
+                paths,
+                output: Box::new(output),
+                music_folder: None,
+                picker_start: Some(picker_start),
+                online_allowed: false,
+                shuffle_seed: Some(7),
+                media: None,
+                scan_timing: ScanTiming::default(),
+            };
+            configure(&mut options);
+            PlayerApp::new(&cc.egui_ctx, options)
         })
+}
+
+/// Scan timing short enough for tests.
+fn quick_scans() -> ScanTiming {
+    ScanTiming {
+        quiet: Duration::from_millis(300),
+        longest_wait: Duration::from_secs(5),
+        ..ScanTiming::default()
+    }
+}
+
+/// A harness on the fixture library, scanned and ready, with options changed by `configure`.
+fn loaded_with(
+    configure: impl FnOnce(&mut AppOptions) + 'static,
+) -> (Fixture, Harness<'static, PlayerApp>, Arc<Mutex<FakeLog>>) {
+    let fixture = fixture();
+    write_settings(&fixture.paths, Some(&fixture.music));
+    let (output, log) = FakeOutput::with_log();
+    let mut harness = harness_with(&fixture, output, configure);
+    wait_for(&mut harness, "the library", |app| {
+        app.library().is_some() && !app.is_scanning()
+    });
+    (fixture, harness, log)
 }
 
 /// A harness on the fixture library, scanned and ready.
@@ -677,4 +712,366 @@ fn the_floating_player_seeks_mutes_and_opens_the_album() {
     button(&harness, "Hide the queue").click();
     harness.run_ok();
     assert!(harness.query_by_label("Playing Next").is_none());
+}
+
+/// Plays the album Northern Lights from its page.
+fn play_northern_lights(harness: &mut Harness<'_, PlayerApp>) {
+    open_page(harness, "Albums");
+    button(harness, "Northern Lights").click();
+    harness.run_ok();
+    button(harness, "Play album").click();
+    harness.run_ok();
+}
+
+#[test]
+fn a_new_file_shows_up_without_pressing_rescan() {
+    let (fixture, mut harness, log) = loaded_with(|options| options.scan_timing = quick_scans());
+    assert!(harness.state().is_watching(), "on by default");
+    assert_eq!(harness.state().watch_problem(), None);
+    // Something plays and an album page is open: the scan must leave both alone.
+    play_northern_lights(&mut harness);
+    assert_eq!(calls(&log), ["start 01.wav"]);
+    let page = harness.state().page().clone();
+    let before = harness.state().library().unwrap().library.tracks.len();
+
+    fixture::write_track(
+        &fixture.music.join("Fresh Artist").join("01.wav"),
+        &fixture::TrackSpec {
+            title: "Fresh Paint",
+            artist: "Fresh Artist",
+            album: "First Light",
+            album_artist: None,
+            number: 1,
+            year: 2026,
+            genre: "Pop",
+            seconds: 1,
+            picture: None,
+        },
+    )
+    .unwrap();
+    wait_for(&mut harness, "the new track", |app| {
+        !app.is_scanning()
+            && app
+                .library()
+                .is_some_and(|loaded| loaded.library.tracks.len() == before + 1)
+    });
+    let app = harness.state();
+    assert_eq!(app.page(), &page, "still on the album page");
+    assert_eq!(app.playback().status(), Status::Playing);
+    assert_eq!(app.playback().current().unwrap().title, "Polar Night");
+    assert_eq!(upcoming(&harness).len(), 4, "the queue is unchanged");
+    assert!(calls(&log).is_empty(), "playback was not interrupted");
+
+    // The new track is found like any other.
+    harness.get_by_role(Role::TextInput).click();
+    harness.run_ok();
+    harness
+        .get_by_role(Role::TextInput)
+        .type_text("Fresh Paint");
+    harness.run_ok();
+    button(&harness, "Fresh Paint");
+}
+
+#[test]
+fn a_removed_album_leads_back_to_the_albums() {
+    let (fixture, mut harness, _log) = loaded_with(|options| options.scan_timing = quick_scans());
+    open_page(&mut harness, "Albums");
+    button(&harness, "Electric Garden").click();
+    harness.run_ok();
+    assert!(matches!(harness.state().page(), Page::Album(_)));
+    std::fs::remove_dir_all(fixture.music.join("Neon Bloom").join("Electric Garden")).unwrap();
+    wait_for(&mut harness, "the albums page", |app| {
+        app.page() == &Page::Albums
+    });
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Button, "Electric Garden")
+            .is_none()
+    );
+    button(&harness, "Northern Lights");
+}
+
+#[test]
+fn the_automatic_scan_can_be_turned_off_and_says_when_it_falls_back() {
+    let (fixture, mut harness, _log) = loaded_with(|options| {
+        options.scan_timing = ScanTiming {
+            simulate_problem: Some(WatchProblem::NetworkShare),
+            ..quick_scans()
+        };
+    });
+    assert_eq!(
+        harness.state().watch_problem(),
+        Some(WatchProblem::NetworkShare)
+    );
+    open_page(&mut harness, "Settings");
+    harness.get_by_label(
+        "The folder is on a network share, so changes are looked for every 10 minutes instead.",
+    );
+    let switch = "Scan automatically when files change";
+    harness
+        .get_by_role_and_label(Role::CheckBox, switch)
+        .click();
+    harness.run_ok();
+    assert!(!harness.state().settings().auto_scan);
+    assert!(!harness.state().is_watching());
+    harness.get_by_label("Changes show after Rescan or the next start.");
+    let (saved, _) = Settings::load(fixture.paths.settings_file.as_ref().unwrap());
+    assert!(!saved.auto_scan, "remembered");
+
+    harness
+        .get_by_role_and_label(Role::CheckBox, switch)
+        .click();
+    harness.run_ok();
+    assert!(harness.state().settings().auto_scan);
+    assert!(harness.state().is_watching());
+    // eframe keeps the window's size and position, not the state of the interface.
+    assert!(!eframe::App::persist_egui_memory(harness.state()));
+}
+
+#[test]
+fn the_queue_panel_removes_moves_and_clears_tracks() {
+    let (_fixture, mut harness, log) = loaded();
+    play_northern_lights(&mut harness);
+    assert_eq!(calls(&log), ["start 01.wav"]);
+    button(&harness, "Show the queue").click();
+    harness.run_ok();
+
+    // The cross on a row.
+    button(&harness, "Remove Snowfield from the queue").click();
+    harness.run_ok();
+    assert_eq!(
+        upcoming(&harness),
+        ["Glass Harbour", "Lanterns", "Afterglow"]
+    );
+
+    // The menu of a row: Play Next moves it to the top.
+    button(&harness, "Queue options for Afterglow").click();
+    harness.run_ok();
+    button(&harness, "Play Next").click();
+    harness.run_ok();
+    assert_eq!(
+        upcoming(&harness),
+        ["Afterglow", "Glass Harbour", "Lanterns"]
+    );
+
+    // A right click opens the same menu.
+    button(&harness, "Up next: Glass Harbour").click_secondary();
+    harness.run_ok();
+    button(&harness, "Remove from Queue").click();
+    harness.run_ok();
+    assert_eq!(upcoming(&harness), ["Afterglow", "Lanterns"]);
+
+    // Dragging a row moves it.
+    let from = button(&harness, "Up next: Lanterns").rect().center();
+    let to = button(&harness, "Up next: Afterglow").rect().center();
+    harness.hover_at(from);
+    harness.step();
+    harness.drag_at(from);
+    harness.step();
+    for step in 1..=8 {
+        harness.hover_at(from + (to - from) * (step as f32 / 8.0));
+        harness.step();
+    }
+    harness.drop_at(to);
+    harness.run_ok();
+    assert_eq!(upcoming(&harness), ["Lanterns", "Afterglow"]);
+
+    assert!(calls(&log).is_empty(), "the current track plays on");
+    assert_eq!(harness.state().playback().status(), Status::Playing);
+    button(&harness, "Now playing: Polar Night by Aurora Fields");
+
+    // Clear removes everything after the current track.
+    button(&harness, "Clear").click();
+    harness.run_ok();
+    assert!(upcoming(&harness).is_empty());
+    harness.get_by_label("This is the last track.");
+    assert_eq!(
+        harness.state().playback().current().unwrap().title,
+        "Polar Night"
+    );
+    assert!(calls(&log).is_empty());
+}
+
+#[test]
+fn the_queue_can_be_edited_with_shuffle_on() {
+    let (_fixture, mut harness, log) = loaded();
+    play_northern_lights(&mut harness);
+    button(&harness, "Shuffle: off").click();
+    harness.run_ok();
+    assert!(harness.state().playback().shuffle());
+    button(&harness, "Show the queue").click();
+    harness.run_ok();
+    let mut expected = upcoming(&harness);
+    assert_eq!(expected.len(), 4);
+
+    let removed = expected.remove(2);
+    button(&harness, &format!("Remove {removed} from the queue")).click();
+    harness.run_ok();
+    assert_eq!(upcoming(&harness), expected);
+
+    let last = expected.pop().unwrap();
+    expected.insert(0, last.clone());
+    button(&harness, &format!("Queue options for {last}")).click();
+    harness.run_ok();
+    button(&harness, "Play Next").click();
+    harness.run_ok();
+    assert_eq!(upcoming(&harness), expected);
+
+    assert_eq!(calls(&log), ["start 01.wav"], "only the first start");
+    assert_eq!(
+        harness.state().playback().current().unwrap().title,
+        "Polar Night"
+    );
+    button(&harness, "Next").click();
+    harness.run_ok();
+    assert_eq!(harness.state().playback().current().unwrap().title, last);
+}
+
+#[test]
+fn the_queue_and_the_position_are_restored_paused() {
+    let fixture = fixture();
+    write_settings(&fixture.paths, Some(&fixture.music));
+    let (output, log) = FakeOutput::with_log();
+    let mut harness = make_harness(&fixture, output);
+    wait_for(&mut harness, "the library", |app| {
+        app.library().is_some() && !app.is_scanning()
+    });
+    play_northern_lights(&mut harness);
+    button(&harness, "Next").click();
+    harness.run_ok();
+    button(&harness, "Next").click();
+    harness.run_ok();
+    button(&harness, "Now playing: Snowfield by Aurora Fields");
+    button(&harness, "Show the queue").click();
+    harness.run_ok();
+    button(&harness, "Remove Lanterns from the queue").click();
+    harness.run_ok();
+    log.lock().unwrap().position = Duration::from_secs(1);
+    button(&harness, "Pause").click();
+    harness.run_ok();
+    drop(harness);
+    assert!(fixture.paths.queue_file.as_ref().unwrap().exists());
+
+    // Afterglow is deleted before the next start.
+    std::fs::remove_file(fixture.music.join("Aurora Fields/Northern Lights/05.wav")).unwrap();
+    let (output, log) = FakeOutput::with_log();
+    let mut harness = make_harness(&fixture, output);
+    wait_for(&mut harness, "the restored queue", |app| {
+        app.library().is_some() && !app.is_scanning() && app.playback().current().is_some()
+    });
+    let playback = harness.state().playback();
+    assert_eq!(playback.status(), Status::Paused);
+    assert_eq!(playback.current().unwrap().title, "Snowfield");
+    assert_eq!(playback.position(), Duration::from_secs(1));
+    assert_eq!(
+        playback.queue().len(),
+        3,
+        "Polar Night and Glass Harbour stay"
+    );
+    assert!(
+        upcoming(&harness).is_empty(),
+        "Lanterns removed, Afterglow gone"
+    );
+    assert!(calls(&log).is_empty(), "nothing plays by itself");
+    button(&harness, "Now playing: Snowfield by Aurora Fields");
+
+    button(&harness, "Play").click();
+    harness.run_ok();
+    assert_eq!(calls(&log), ["start 03.wav", "seek 1"]);
+    assert_eq!(harness.state().playback().status(), Status::Playing);
+    button(&harness, "Previous").click();
+    harness.run_ok();
+    button(&harness, "Now playing: Glass Harbour by Aurora Fields");
+}
+
+#[test]
+fn when_the_current_track_is_gone_the_rest_of_the_queue_waits() {
+    let fixture = fixture();
+    write_settings(&fixture.paths, Some(&fixture.music));
+    let (output, _log) = FakeOutput::with_log();
+    let mut harness = make_harness(&fixture, output);
+    wait_for(&mut harness, "the library", |app| {
+        app.library().is_some() && !app.is_scanning()
+    });
+    play_northern_lights(&mut harness);
+    button(&harness, "Pause").click();
+    harness.run_ok();
+    drop(harness);
+
+    std::fs::remove_file(fixture.music.join("Aurora Fields/Northern Lights/01.wav")).unwrap();
+    let (output, log) = FakeOutput::with_log();
+    let mut harness = make_harness(&fixture, output);
+    wait_for(&mut harness, "the restored queue", |app| {
+        app.library().is_some() && !app.is_scanning() && !app.playback().queue().is_empty()
+    });
+    assert_eq!(harness.state().playback().status(), Status::Stopped);
+    assert!(harness.state().playback().current().is_none());
+    assert_eq!(
+        upcoming(&harness),
+        ["Glass Harbour", "Snowfield", "Lanterns", "Afterglow"]
+    );
+    harness.get_by_label("Nothing playing");
+    button(&harness, "Show the queue").click();
+    harness.run_ok();
+    harness.get_by_label("Press play to start the first track.");
+    button(&harness, "Up next: Glass Harbour");
+
+    button(&harness, "Play").click();
+    harness.run_ok();
+    assert_eq!(calls(&log), ["start 02.wav"]);
+    button(&harness, "Now playing: Glass Harbour by Aurora Fields");
+}
+
+#[test]
+fn the_system_media_controls_drive_playback_and_see_what_plays() {
+    let (controls, media) = FakeMediaControls::with_log();
+    let (_fixture, mut harness, log) = loaded_with(move |options| {
+        options.media = Some(Box::new(controls));
+    });
+    let published = |media: &Arc<Mutex<rustmusic_player::media::FakeMediaLog>>| {
+        media
+            .lock()
+            .unwrap()
+            .published
+            .last()
+            .cloned()
+            .flatten()
+            .map(|now| (now.title, now.artist, now.album, now.status))
+    };
+    assert_eq!(published(&media), None, "nothing plays yet");
+    play_northern_lights(&mut harness);
+    assert_eq!(
+        published(&media),
+        Some((
+            "Polar Night".to_owned(),
+            "Aurora Fields".to_owned(),
+            "Northern Lights".to_owned(),
+            Status::Playing
+        ))
+    );
+
+    // The play/pause key.
+    media.lock().unwrap().pending.push(MediaCommand::Toggle);
+    harness.step();
+    harness.run_ok();
+    assert_eq!(harness.state().playback().status(), Status::Paused);
+    assert_eq!(published(&media).unwrap().3, Status::Paused);
+    // The next key, then play.
+    media.lock().unwrap().pending.push(MediaCommand::Next);
+    media.lock().unwrap().pending.push(MediaCommand::Pause);
+    harness.step();
+    harness.run_ok();
+    assert_eq!(
+        published(&media).map(|now| now.0),
+        Some("Glass Harbour".to_owned())
+    );
+    media.lock().unwrap().pending.push(MediaCommand::Play);
+    media.lock().unwrap().pending.push(MediaCommand::Raise);
+    harness.step();
+    harness.run_ok();
+    assert_eq!(harness.state().playback().status(), Status::Playing);
+    assert_eq!(
+        calls(&log),
+        ["start 01.wav", "pause", "start 02.wav", "pause", "resume"]
+    );
 }

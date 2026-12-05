@@ -9,6 +9,10 @@
 //!   `One` repeats the current item when it ends by itself. Pressing next with `One` moves on
 //!   like `All`.
 //! * Previous at the first item stays there with `Off`, and goes to the last item otherwise.
+//! * A queue can hold items with none of them current (a queue restored at start whose current
+//!   item is gone): they all count as upcoming, and moving on starts the first of them.
+//! * The upcoming items can be removed, cleared and reordered without touching the current one.
+//!   With shuffle off the list order changes with them; with shuffle on only the play order does.
 
 use serde::{Deserialize, Serialize};
 
@@ -118,6 +122,8 @@ pub struct Queue<T> {
     shuffle: bool,
     repeat: RepeatMode,
     rng: Rng,
+    /// Counts the changes of items, order and current item (to know when to save the queue).
+    revision: u64,
 }
 
 impl<T> Default for Queue<T> {
@@ -135,12 +141,23 @@ impl<T> Queue<T> {
             shuffle: false,
             repeat: RepeatMode::Off,
             rng,
+            revision: 0,
         }
+    }
+
+    /// A number that changes whenever the items, their order or the current item change.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    fn changed(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Replaces the queue with `items` and makes the item at `start` (in list order) current.
     /// A `start` past the end is clamped to the last item.
     pub fn set_items(&mut self, items: Vec<T>, start: usize) {
+        self.changed();
         self.items = items;
         if self.items.is_empty() {
             self.order.clear();
@@ -158,6 +175,7 @@ impl<T> Queue<T> {
 
     /// Empties the queue.
     pub fn clear(&mut self) {
+        self.changed();
         self.items.clear();
         self.order.clear();
         self.position = None;
@@ -189,7 +207,13 @@ impl<T> Queue<T> {
             return;
         }
         self.shuffle = shuffle;
+        self.changed();
         let Some(current) = self.current_list_index() else {
+            // Nothing current: every item is upcoming, in list order or shuffled.
+            self.order = (0..self.items.len()).collect();
+            if shuffle {
+                self.rng.shuffle(&mut self.order);
+            }
             return;
         };
         self.order = (0..self.items.len()).collect();
@@ -223,11 +247,10 @@ impl<T> Queue<T> {
         self.position
     }
 
-    /// The items after the current one, in play order (without wrapping around).
+    /// The items after the current one, in play order (without wrapping around). With no
+    /// current item, every item.
     pub fn upcoming(&self) -> impl Iterator<Item = &T> {
-        let start = self
-            .position
-            .map_or(self.order.len(), |position| position + 1);
+        let start = self.upcoming_start();
         self.order
             .get(start..)
             .unwrap_or_default()
@@ -235,13 +258,32 @@ impl<T> Queue<T> {
             .filter_map(|&index| self.items.get(index))
     }
 
+    /// Index into the play order of the first upcoming item.
+    fn upcoming_start(&self) -> usize {
+        self.position.map_or(0, |position| position + 1)
+    }
+
+    /// The number of items after the current one.
+    pub fn upcoming_len(&self) -> usize {
+        self.order.len().saturating_sub(self.upcoming_start())
+    }
+
     /// Moves to the next item and returns it, or `None` when the queue stops (at the end with
-    /// repeat off, or when it is empty). When it stops, the last item stays current.
+    /// repeat off, or when it is empty). When it stops, the last item stays current. With no
+    /// current item, the first item becomes current.
     pub fn advance(&mut self, reason: Advance) -> Option<&T> {
-        let position = self.position?;
+        let Some(position) = self.position else {
+            if self.order.is_empty() {
+                return None;
+            }
+            self.changed();
+            self.position = Some(0);
+            return self.current();
+        };
         if reason == Advance::Ended && self.repeat == RepeatMode::One {
             return self.current();
         }
+        self.changed();
         if position + 1 < self.order.len() {
             self.position = Some(position + 1);
         } else if self.repeat == RepeatMode::Off {
@@ -256,6 +298,7 @@ impl<T> Queue<T> {
     /// off, and goes to the last item otherwise.
     pub fn previous(&mut self) -> Option<&T> {
         let position = self.position?;
+        self.changed();
         if position > 0 {
             self.position = Some(position - 1);
         } else if self.repeat != RepeatMode::Off {
@@ -268,8 +311,18 @@ impl<T> Queue<T> {
     /// In list order it is placed after the current item too, so it still comes next when
     /// shuffle is turned off. An empty queue simply gets `item` as its current item.
     pub fn insert_next(&mut self, item: T) {
-        let (Some(position), Some(current)) = (self.position, self.current_list_index()) else {
+        if self.items.is_empty() {
             self.set_items(vec![item], 0);
+            return;
+        }
+        self.changed();
+        let (Some(position), Some(current)) = (self.position, self.current_list_index()) else {
+            // Nothing current: the item goes first, in the list and in the play order.
+            for index in &mut self.order {
+                *index += 1;
+            }
+            self.items.insert(0, item);
+            self.order.insert(0, 0);
             return;
         };
         let at = (current + 1).min(self.items.len());
@@ -286,10 +339,11 @@ impl<T> Queue<T> {
     /// Adds `item` at the end of the play order (and of the list), with shuffle on or off. An
     /// empty queue simply gets `item` as its current item.
     pub fn push_back(&mut self, item: T) {
-        if self.position.is_none() {
+        if self.items.is_empty() {
             self.set_items(vec![item], 0);
             return;
         }
+        self.changed();
         self.items.push(item);
         self.order.push(self.items.len() - 1);
     }
@@ -297,13 +351,149 @@ impl<T> Queue<T> {
     /// Makes the item `offset` places after the current one (as listed by [`Self::upcoming`],
     /// counting from 0) current, and returns it.
     pub fn jump_ahead(&mut self, offset: usize) -> Option<&T> {
-        let target = self.position?.checked_add(offset)?.checked_add(1)?;
+        let target = self.upcoming_start().checked_add(offset)?;
         if target < self.order.len() {
+            self.changed();
             self.position = Some(target);
             self.current()
         } else {
             None
         }
+    }
+    /// Removes the upcoming item `offset` places after the current one (as listed by
+    /// [`Self::upcoming`], counting from 0) and returns it. The current item stays current.
+    pub fn remove_upcoming(&mut self, offset: usize) -> Option<T> {
+        let slot = self.upcoming_start().checked_add(offset)?;
+        if slot >= self.order.len() {
+            return None;
+        }
+        self.changed();
+        let index = self.order.remove(slot);
+        for other in &mut self.order {
+            if *other > index {
+                *other -= 1;
+            }
+        }
+        if index < self.items.len() {
+            Some(self.items.remove(index))
+        } else {
+            None
+        }
+    }
+
+    /// Removes every item after the current one in the play order. The current item and the
+    /// items played before it stay. With no current item, the queue is emptied.
+    pub fn clear_upcoming(&mut self) {
+        let start = self.upcoming_start();
+        if start >= self.order.len() {
+            return;
+        }
+        let Some(position) = self.position else {
+            self.clear();
+            return;
+        };
+        self.changed();
+        let mut keep = vec![false; self.items.len()];
+        for &index in self.order.get(..start).unwrap_or_default() {
+            if let Some(flag) = keep.get_mut(index) {
+                *flag = true;
+            }
+        }
+        // New list indexes of the items kept, in list order.
+        let mut new_index = vec![None; self.items.len()];
+        let mut next = 0;
+        for (index, kept) in keep.iter().enumerate() {
+            if *kept && let Some(slot) = new_index.get_mut(index) {
+                *slot = Some(next);
+                next += 1;
+            }
+        }
+        let items = std::mem::take(&mut self.items);
+        self.items = items
+            .into_iter()
+            .zip(keep.iter())
+            .filter_map(|(item, kept)| kept.then_some(item))
+            .collect();
+        self.order = self
+            .order
+            .iter()
+            .take(start)
+            .filter_map(|&index| new_index.get(index).copied().flatten())
+            .collect();
+        self.position = Some(position.min(self.order.len().saturating_sub(1)));
+    }
+
+    /// Moves the upcoming item at `from` to `to` (both counted like [`Self::remove_upcoming`]);
+    /// `to` past the end moves it last. The current item stays current. With shuffle off the
+    /// list order follows, so that the change survives turning shuffle on and off.
+    pub fn move_upcoming(&mut self, from: usize, to: usize) {
+        let start = self.upcoming_start();
+        let count = self.upcoming_len();
+        if from >= count || count == 0 {
+            return;
+        }
+        let to = to.min(count - 1);
+        if from == to {
+            return;
+        }
+        self.changed();
+        let index = self.order.remove(start + from);
+        self.order.insert(start + to, index);
+        if !self.shuffle {
+            self.follow_play_order();
+        }
+    }
+
+    /// Reorders the items into the play order, which then becomes the plain list order. Only
+    /// used with shuffle off, where both orders are the same.
+    fn follow_play_order(&mut self) {
+        let mut slots: Vec<Option<T>> = std::mem::take(&mut self.items)
+            .into_iter()
+            .map(Some)
+            .collect();
+        self.items = self
+            .order
+            .iter()
+            .filter_map(|&index| slots.get_mut(index).and_then(Option::take))
+            .collect();
+        self.order = (0..self.items.len()).collect();
+    }
+
+    /// The items in list order, the play order and the current position, to be saved.
+    pub fn parts(&self) -> (&[T], &[usize], Option<usize>) {
+        (&self.items, &self.order, self.position)
+    }
+
+    /// Restores a queue saved with [`Self::parts`]. An `order` that is not a permutation of the
+    /// items (or not the list order while shuffle is off) is replaced by the list order, and a
+    /// `position` past the end means that nothing is current.
+    pub fn restore(&mut self, items: Vec<T>, order: Vec<usize>, position: Option<usize>) {
+        self.changed();
+        let count = items.len();
+        let mut seen = vec![false; count];
+        let is_permutation = order.len() == count
+            && order.iter().all(|&index| match seen.get_mut(index) {
+                Some(flag) if !*flag => {
+                    *flag = true;
+                    true
+                }
+                _ => false,
+            });
+        let is_list_order = order.iter().enumerate().all(|(slot, &index)| slot == index);
+        let current = position.and_then(|position| order.get(position).copied());
+        if is_permutation && (self.shuffle || is_list_order) {
+            self.order = order;
+            self.position = position.filter(|&position| position < count);
+        } else {
+            // The list order instead; the same item stays current when it can be found.
+            self.order = (0..count).collect();
+            self.position = if is_permutation {
+                current
+            } else {
+                position.filter(|&position| position < count)
+            };
+        }
+        self.items = items;
     }
 }
 
@@ -587,6 +777,180 @@ mod tests {
         assert!(queue.is_empty());
         assert_eq!(queue.len(), 0);
         assert_eq!(queue.current(), None);
+    }
+
+    #[test]
+    fn an_upcoming_item_is_removed_without_touching_the_current_one() {
+        let mut queue = queue(&["a", "b", "c", "d", "e"], 1);
+        assert_eq!(queue.remove_upcoming(1), Some("d"));
+        assert_eq!(queue.current(), Some(&"b"));
+        assert_eq!(upcoming(&queue), ["c", "e"]);
+        assert_eq!(queue.remove_upcoming(2), None, "past the end");
+        assert_eq!(queue.len(), 4);
+        // The items before the current one are still there for "previous".
+        assert_eq!(queue.previous(), Some(&"a"));
+
+        let mut shuffled = queue_with_shuffle(&["a", "b", "c", "d", "e", "f"], 2);
+        let current = *shuffled.current().unwrap();
+        let mut before = upcoming(&shuffled);
+        let removed = shuffled.remove_upcoming(2).unwrap();
+        assert_eq!(removed, before.remove(2));
+        assert_eq!(shuffled.current(), Some(&current));
+        assert_eq!(
+            upcoming(&shuffled),
+            before,
+            "the rest keeps its shuffled order"
+        );
+        shuffled.set_shuffle(false);
+        assert_eq!(shuffled.current(), Some(&current));
+        assert!(!upcoming(&shuffled).contains(&removed));
+    }
+
+    #[test]
+    fn clearing_the_upcoming_items_keeps_the_current_and_earlier_ones() {
+        let mut queue = queue(&["a", "b", "c", "d"], 1);
+        queue.clear_upcoming();
+        assert_eq!(queue.current(), Some(&"b"));
+        assert!(upcoming(&queue).is_empty());
+        assert_eq!(queue.len(), 2);
+        assert_eq!(queue.advance(Advance::Skip), None, "nothing after it");
+        assert_eq!(queue.previous(), Some(&"a"));
+
+        let mut shuffled = queue_with_shuffle(&["a", "b", "c", "d", "e", "f"], 0);
+        shuffled.advance(Advance::Skip);
+        shuffled.advance(Advance::Skip);
+        let current = *shuffled.current().unwrap();
+        shuffled.clear_upcoming();
+        assert_eq!(shuffled.len(), 3, "the two played and the current one");
+        assert_eq!(shuffled.current(), Some(&current));
+        assert!(upcoming(&shuffled).is_empty());
+        shuffled.set_shuffle(false);
+        assert_eq!(shuffled.current(), Some(&current));
+        assert_eq!(shuffled.len(), 3);
+
+        let mut last = queue(&["a", "b"], 1);
+        let revision = last.revision();
+        last.clear_upcoming();
+        assert_eq!(last.revision(), revision, "nothing to clear");
+    }
+
+    #[test]
+    fn upcoming_items_are_reordered_in_list_order() {
+        let mut queue = queue(&["a", "b", "c", "d", "e"], 1);
+        queue.move_upcoming(2, 0);
+        assert_eq!(queue.current(), Some(&"b"));
+        assert_eq!(upcoming(&queue), ["e", "c", "d"]);
+        queue.move_upcoming(0, 9);
+        assert_eq!(upcoming(&queue), ["c", "d", "e"], "past the end: last");
+        queue.move_upcoming(5, 0);
+        assert_eq!(upcoming(&queue), ["c", "d", "e"], "nothing at 5");
+        queue.move_upcoming(1, 0);
+        // The list order follows, so turning shuffle on and off keeps the new order.
+        queue.set_shuffle(true);
+        queue.set_shuffle(false);
+        assert_eq!(queue.current(), Some(&"b"));
+        assert_eq!(upcoming(&queue), ["d", "c", "e"]);
+        assert_eq!(queue.previous(), Some(&"a"));
+    }
+
+    #[test]
+    fn upcoming_items_are_reordered_with_shuffle() {
+        let mut queue = queue_with_shuffle(&["a", "b", "c", "d", "e", "f"], 3);
+        let current = *queue.current().unwrap();
+        let mut expected = upcoming(&queue);
+        queue.move_upcoming(4, 0);
+        let moved = expected.remove(4);
+        expected.insert(0, moved);
+        assert_eq!(queue.current(), Some(&current));
+        assert_eq!(upcoming(&queue), expected);
+        assert_eq!(queue.advance(Advance::Ended), Some(&moved), "plays next");
+    }
+
+    #[test]
+    fn a_queue_without_a_current_item_starts_with_its_first_item() {
+        let mut queue: Queue<&str> = Queue::new(Rng::new(5));
+        queue.restore(vec!["a", "b", "c"], vec![0, 1, 2], None);
+        assert_eq!(queue.current(), None);
+        assert_eq!(upcoming(&queue), ["a", "b", "c"]);
+        assert_eq!(queue.upcoming_len(), 3);
+        queue.insert_next("x");
+        queue.push_back("z");
+        assert_eq!(upcoming(&queue), ["x", "a", "b", "c", "z"]);
+        assert_eq!(queue.remove_upcoming(1), Some("a"));
+        queue.move_upcoming(3, 0);
+        assert_eq!(upcoming(&queue), ["z", "x", "b", "c"]);
+        assert_eq!(queue.previous(), None, "nothing to go back to");
+        assert_eq!(queue.advance(Advance::Skip), Some(&"z"));
+        assert_eq!(upcoming(&queue), ["x", "b", "c"]);
+
+        let mut jump: Queue<&str> = Queue::new(Rng::new(5));
+        jump.restore(vec!["a", "b", "c"], vec![0, 1, 2], None);
+        assert_eq!(jump.jump_ahead(1), Some(&"b"));
+        let mut cleared: Queue<&str> = Queue::new(Rng::new(5));
+        cleared.restore(vec!["a", "b"], vec![0, 1], None);
+        cleared.clear_upcoming();
+        assert!(cleared.is_empty());
+    }
+
+    #[test]
+    fn a_saved_queue_is_restored_and_checked() {
+        let mut queue: Queue<&str> = Queue::new(Rng::new(5));
+        queue.set_shuffle(true);
+        queue.restore(vec!["a", "b", "c", "d"], vec![2, 0, 3, 1], Some(1));
+        assert_eq!(queue.current(), Some(&"a"));
+        assert_eq!(upcoming(&queue), ["d", "b"]);
+        let (items, order, position) = queue.parts();
+        assert_eq!(items, ["a", "b", "c", "d"]);
+        assert_eq!(order, [2, 0, 3, 1]);
+        assert_eq!(position, Some(1));
+
+        // Not a permutation: the list order, from the start.
+        queue.restore(vec!["a", "b", "c"], vec![0, 0, 1], Some(1));
+        assert_eq!(queue.current(), Some(&"b"));
+        assert_eq!(upcoming(&queue), ["c"]);
+
+        // A shuffled order while shuffle is off: the list order, at the same item.
+        let mut plain: Queue<&str> = Queue::new(Rng::new(5));
+        plain.restore(vec!["a", "b", "c", "d"], vec![2, 0, 3, 1], Some(2));
+        assert_eq!(plain.current(), Some(&"d"));
+        assert!(upcoming(&plain).is_empty());
+        plain.restore(vec!["a", "b"], vec![0, 1], Some(7));
+        assert_eq!(plain.current(), None, "a position past the end");
+    }
+
+    #[test]
+    fn the_revision_changes_with_every_change() {
+        let mut queue = queue(&["a", "b", "c"], 0);
+        let mut last = queue.revision();
+        let mut check = |queue: &Queue<&str>, what: &str| {
+            assert_ne!(queue.revision(), last, "{what}");
+            last = queue.revision();
+        };
+        queue.advance(Advance::Skip);
+        check(&queue, "advance");
+        queue.previous();
+        check(&queue, "previous");
+        queue.push_back("d");
+        check(&queue, "push back");
+        queue.insert_next("e");
+        check(&queue, "insert next");
+        queue.move_upcoming(0, 1);
+        check(&queue, "move");
+        queue.remove_upcoming(0);
+        check(&queue, "remove");
+        queue.set_shuffle(true);
+        check(&queue, "shuffle");
+        queue.jump_ahead(0);
+        check(&queue, "jump");
+        queue.clear();
+        check(&queue, "clear");
+        let unchanged = queue.revision();
+        queue.set_repeat(RepeatMode::All);
+        assert_eq!(
+            queue.revision(),
+            unchanged,
+            "repeat is not part of the queue"
+        );
     }
 
     #[test]

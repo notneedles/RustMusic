@@ -32,12 +32,12 @@ jobs:
         run: |
           # ALSA headers for the audio crates; Xvfb, Mesa (software Vulkan and OpenGL) and
           # the X keyboard library to open the player's window without a screen; Noto fonts for
-          # the right-to-left layout test.
+          # the right-to-left layout test; D-Bus (dbus-run-session) for the media controls test.
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libasound2-dev pkg-config \
             xvfb libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri \
-            fonts-noto-core
+            fonts-noto-core dbus
       - name: Free disk space for the build cache
         run: |
           # The restored cache of the workspace build is several gigabytes once unpacked;
@@ -90,12 +90,17 @@ jobs:
           fi
           echo "rustmusic-server: $(echo "$crates" | wc -l) crates, none of them for a window or sound"
       - run: cargo test --workspace --locked --no-fail-fast
-      - name: Self-test of the player under Xvfb
+      - name: Media controls on a private D-Bus session bus (MPRIS)
+        run: |
+          timeout 300 dbus-run-session -- \
+            cargo test --locked -p rustmusic --test mpris -- --ignored --nocapture
+      - name: Self-test of the player under Xvfb, with a D-Bus session bus
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
           RUST_LOG: info
         run: |
-          timeout 300 xvfb-run -a -s "-screen 0 1280x800x24" target/debug/rustmusic --self-test
+          timeout 300 dbus-run-session -- \
+            xvfb-run -a -s "-screen 0 1280x800x24" target/debug/rustmusic --self-test
 
   screenshots:
     name: screenshots

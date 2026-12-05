@@ -25,14 +25,17 @@ pub mod folder_picker;
 pub mod formats;
 pub mod library_cache;
 pub mod loader;
+pub mod media;
 pub mod pages;
 pub mod playback;
 pub mod queue;
 pub mod selftest;
+pub mod session;
 pub mod settings;
 pub mod testing;
 pub mod theme;
 pub mod views;
+pub mod watcher;
 pub mod widgets;
 
 use std::process::ExitCode;
@@ -41,9 +44,11 @@ use std::sync::Arc;
 use eframe::egui;
 
 pub use app::{AppOptions, Page, PlayerApp};
+use settings::AppPaths;
 
-/// The window settings: title, size, icon.
-pub fn native_options() -> eframe::NativeOptions {
+/// The window settings: title, size, icon, and where its size and position are kept between
+/// runs (`paths.window_file`, written by eframe; nothing is kept without one).
+pub fn native_options(paths: &AppPaths) -> eframe::NativeOptions {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("RustMusic")
         .with_app_id("rustmusic")
@@ -54,19 +59,32 @@ pub fn native_options() -> eframe::NativeOptions {
     }
     eframe::NativeOptions {
         viewport,
+        persist_window: paths.window_file.is_some(),
+        persistence_path: paths.window_file.clone(),
         ..Default::default()
     }
 }
 
 /// Opens the window and runs the player until it is closed.
 pub fn run() -> ExitCode {
+    let paths = AppPaths::system();
+    let window_options = native_options(&paths);
     let result = eframe::run_native(
         "RustMusic",
-        native_options(),
-        Box::new(|cc| {
+        window_options,
+        Box::new(move |cc| {
             let ctx = cc.egui_ctx.clone();
             let output = audio::RodioOutput::open(Arc::new(move || ctx.request_repaint()));
-            let options = AppOptions::new(Box::new(output));
+            let cache = paths.cache_folder().map(std::path::Path::to_path_buf);
+            let (media, _line) = media::start_for_window(
+                cc,
+                cache.as_ref().map(|folder| folder.join("now-playing")),
+                cache.as_ref().map(|folder| folder.join("covers")),
+            );
+            let mut options = AppOptions::new(Box::new(output));
+            options.paths = paths;
+            options.media =
+                media.map(|media| Box::new(media) as Box<dyn media::SystemMediaControls>);
             Ok(Box::new(PlayerApp::new(&cc.egui_ctx, options)))
         }),
     );
@@ -77,5 +95,25 @@ pub fn run() -> ExitCode {
             eprintln!("rustmusic: cannot open the window: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_window_is_kept_next_to_the_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::in_folder(dir.path());
+        let options = native_options(&paths);
+        assert!(options.persist_window);
+        assert_eq!(
+            options.persistence_path,
+            Some(dir.path().join(settings::WINDOW_FILE))
+        );
+        let nowhere = native_options(&AppPaths::default());
+        assert!(!nowhere.persist_window);
+        assert_eq!(nowhere.persistence_path, None);
     }
 }

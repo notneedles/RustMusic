@@ -70,6 +70,9 @@ pub struct Playback {
     failed_in_a_row: usize,
     /// Something was to be started when no device was found; it starts when one appears.
     waiting_for_device: bool,
+    /// A queue restored at start is paused before its current track was ever started: the
+    /// position to start it from when the listener presses play.
+    resume_at: Option<Duration>,
 }
 
 impl Playback {
@@ -84,6 +87,7 @@ impl Playback {
             told_no_device: false,
             failed_in_a_row: 0,
             waiting_for_device: false,
+            resume_at: None,
         };
         playback.apply_volume();
         playback
@@ -113,7 +117,9 @@ impl Playback {
 
     /// The position in the current track (zero when stopped).
     pub fn position(&self) -> Duration {
-        if self.status == Status::Stopped {
+        if let Some(position) = self.resume_at {
+            position
+        } else if self.status == Status::Stopped {
             Duration::ZERO
         } else {
             self.output.position()
@@ -154,6 +160,49 @@ impl Playback {
         self.start_fresh();
     }
 
+    /// Puts back a queue saved at the end of the last run, paused: the current track starts
+    /// at `elapsed` when the listener presses play. Nothing is started now. With no current
+    /// item, playback is stopped and play starts the first upcoming track.
+    pub fn restore(
+        &mut self,
+        tracks: Vec<Track>,
+        order: Vec<usize>,
+        position: Option<usize>,
+        elapsed: Duration,
+    ) {
+        self.queue.restore(tracks, order, position);
+        self.waiting_for_device = false;
+        if self.queue.current().is_some() {
+            let limit = self.duration().unwrap_or(Duration::MAX);
+            self.resume_at = Some(elapsed.min(limit));
+            self.status = Status::Paused;
+        } else {
+            self.resume_at = None;
+            self.status = Status::Stopped;
+        }
+    }
+
+    /// Removes the upcoming track `offset` places after the current one; it never interrupts
+    /// the current track.
+    pub fn remove_upcoming(&mut self, offset: usize) -> Option<Track> {
+        self.queue.remove_upcoming(offset)
+    }
+
+    /// Removes every track after the current one.
+    pub fn clear_upcoming(&mut self) {
+        self.queue.clear_upcoming();
+    }
+
+    /// Moves an upcoming track from `from` to `to` (places after the current one).
+    pub fn move_upcoming(&mut self, from: usize, to: usize) {
+        self.queue.move_upcoming(from, to);
+    }
+
+    /// Moves an upcoming track to the top of the queue, so that it plays next.
+    pub fn play_upcoming_next(&mut self, offset: usize) {
+        self.queue.move_upcoming(offset, 0);
+    }
+
     /// Queues `track` to play right after the current one. With an empty queue, it plays now.
     pub fn play_next(&mut self, track: Track) {
         if self.queue.is_empty() {
@@ -179,11 +228,46 @@ impl Playback {
                 self.output.pause();
                 self.status = Status::Paused;
             }
+            Status::Paused if self.resume_at.is_some() => self.start_restored(),
             Status::Paused => {
                 self.output.resume();
                 self.status = Status::Playing;
             }
-            Status::Stopped => self.start_fresh(),
+            Status::Stopped => {
+                if self.queue.current().is_none() {
+                    // A restored queue whose current track is gone: start the first one.
+                    self.queue.advance(Advance::Skip);
+                }
+                self.start_fresh();
+            }
+        }
+    }
+
+    /// Plays (or resumes); nothing happens when already playing.
+    pub fn play(&mut self) {
+        if self.status != Status::Playing {
+            self.toggle();
+        }
+    }
+
+    /// Pauses; nothing happens unless playing.
+    pub fn pause(&mut self) {
+        if self.status == Status::Playing {
+            self.toggle();
+        }
+    }
+
+    /// Starts the current track of a restored queue where it stopped last time.
+    fn start_restored(&mut self) {
+        let position = self.resume_at.take().unwrap_or_default();
+        let item = self.queue.current_list_index();
+        self.start_fresh();
+        // Only the same track continues where it was; one skipped to starts from its start.
+        if self.status == Status::Playing
+            && self.queue.current_list_index() == item
+            && position > Duration::ZERO
+        {
+            self.output.seek(position);
         }
     }
 
@@ -192,6 +276,7 @@ impl Playback {
         self.output.stop();
         self.status = Status::Stopped;
         self.waiting_for_device = false;
+        self.resume_at = None;
     }
 
     /// Goes to the next track (or stops at the end with repeat off).
@@ -206,7 +291,16 @@ impl Playback {
     /// Restarts the current track when it has played for a few seconds, otherwise goes to the
     /// previous one.
     pub fn previous(&mut self) {
-        if self.status != Status::Stopped && self.output.position() >= RESTART_THRESHOLD {
+        if let Some(position) = self.resume_at
+            && position >= RESTART_THRESHOLD
+        {
+            self.resume_at = Some(Duration::ZERO);
+            return;
+        }
+        if self.resume_at.is_none()
+            && self.status != Status::Stopped
+            && self.output.position() >= RESTART_THRESHOLD
+        {
             self.output.seek(Duration::ZERO);
             return;
         }
@@ -223,7 +317,9 @@ impl Playback {
     }
 
     pub fn seek(&mut self, position: Duration) {
-        if self.status != Status::Stopped {
+        if self.resume_at.is_some() {
+            self.resume_at = Some(position);
+        } else if self.status != Status::Stopped {
             self.output.seek(position);
         }
     }
@@ -256,6 +352,10 @@ impl Playback {
         if self.waiting_for_device && self.output.is_available() {
             self.waiting_for_device = false;
             self.start_fresh();
+        }
+        // A restored queue waits for play without a file started: nothing to check yet.
+        if self.resume_at.is_some() {
+            return;
         }
         if self.status != Status::Stopped && !self.output.is_available() {
             // The device could not be opened after all.
@@ -338,6 +438,7 @@ impl Playback {
     /// Starts the current track on the listener's request: earlier failures are forgotten.
     fn start_fresh(&mut self) {
         self.failed_in_a_row = 0;
+        self.resume_at = None;
         self.start_current();
     }
 
@@ -754,6 +855,102 @@ mod tests {
         playback.next();
         assert_eq!(playback.current().unwrap().title, "B");
         assert_eq!(playback.status(), Status::Playing);
+    }
+
+    #[test]
+    fn a_restored_queue_waits_paused_and_continues_where_it_stopped() {
+        let (mut playback, log) = playback();
+        playback.restore(
+            tracks(&["a", "b", "c"]),
+            vec![0, 1, 2],
+            Some(1),
+            Duration::from_secs(42),
+        );
+        assert_eq!(playback.status(), Status::Paused);
+        assert_eq!(playback.current().unwrap().title, "B");
+        assert_eq!(playback.position(), Duration::from_secs(42));
+        playback.tick();
+        assert!(calls(&log).is_empty(), "nothing is started before play");
+        assert!(playback.take_notices().is_empty());
+        playback.toggle();
+        assert_eq!(playback.status(), Status::Playing);
+        assert_eq!(calls(&log), ["start b.mp3", "seek 42"]);
+        log.lock().unwrap().position = Duration::from_secs(43);
+        assert_eq!(playback.position(), Duration::from_secs(43));
+        playback.pause();
+        playback.pause();
+        playback.play();
+        playback.play();
+        assert_eq!(calls(&log), ["pause", "resume"]);
+    }
+
+    #[test]
+    fn a_restored_position_can_be_moved_before_playing() {
+        let (mut playback, log) = playback();
+        playback.restore(
+            tracks(&["a", "b"]),
+            vec![0, 1],
+            Some(1),
+            Duration::from_secs(600),
+        );
+        assert_eq!(
+            playback.position(),
+            Duration::from_secs(180),
+            "not past the end of the track"
+        );
+        playback.seek(Duration::from_secs(20));
+        assert_eq!(playback.position(), Duration::from_secs(20));
+        // Previous after three seconds goes back to the start of the track, still paused.
+        playback.previous();
+        assert_eq!(playback.position(), Duration::ZERO);
+        assert_eq!(playback.status(), Status::Paused);
+        assert!(calls(&log).is_empty());
+        playback.play();
+        assert_eq!(calls(&log), ["start b.mp3"], "from the start: no seek");
+    }
+
+    #[test]
+    fn a_restored_queue_without_a_current_track_starts_with_the_first() {
+        let (mut playback, log) = playback();
+        playback.restore(
+            tracks(&["b", "c"]),
+            vec![0, 1],
+            None,
+            Duration::from_secs(9),
+        );
+        assert_eq!(playback.status(), Status::Stopped);
+        assert!(playback.current().is_none());
+        assert_eq!(playback.queue().upcoming().count(), 2);
+        assert_eq!(playback.position(), Duration::ZERO);
+        playback.toggle();
+        assert_eq!(playback.current().unwrap().title, "B");
+        assert_eq!(calls(&log), ["start b.mp3"]);
+    }
+
+    #[test]
+    fn editing_the_queue_never_interrupts_the_current_track() {
+        for shuffle in [false, true] {
+            let (mut playback, log) = playback();
+            playback.set_shuffle(shuffle);
+            playback.play_list(tracks(&["a", "b", "c", "d", "e"]), 0);
+            let current = playback.current().unwrap().title.clone();
+            let before = upcoming_titles(&playback);
+            assert_eq!(calls(&log).len(), 1);
+
+            let removed = playback.remove_upcoming(1).unwrap();
+            assert_eq!(Some(&removed.title), before.get(1));
+            playback.play_upcoming_next(2);
+            let next = upcoming_titles(&playback);
+            assert_eq!(next.first(), before.get(3), "{shuffle}");
+            playback.move_upcoming(0, 2);
+            assert_eq!(upcoming_titles(&playback).get(2), before.get(3));
+            assert_eq!(playback.current().unwrap().title, current);
+            playback.clear_upcoming();
+            assert!(upcoming_titles(&playback).is_empty());
+            assert_eq!(playback.current().unwrap().title, current);
+            assert!(calls(&log).is_empty(), "{shuffle}: no call to the output");
+            assert_eq!(playback.status(), Status::Playing);
+        }
     }
 
     #[test]

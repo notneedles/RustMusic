@@ -17,6 +17,11 @@ use crate::queue::RepeatMode;
 pub const SETTINGS_FILE: &str = "settings.json";
 /// Name of the library cache file.
 pub const CACHE_FILE: &str = "library-cache.json";
+/// Name of the file that keeps the queue, next to the settings.
+pub const QUEUE_FILE: &str = "queue.json";
+/// Name of the file that keeps the window's size and position (written by eframe), next to
+/// the settings.
+pub const WINDOW_FILE: &str = "window.ron";
 
 /// Light or dark look.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -41,6 +46,8 @@ pub struct Settings {
     pub muted: bool,
     pub shuffle: bool,
     pub repeat: RepeatMode,
+    /// Whether the music folder is watched and scanned again by itself after changes.
+    pub auto_scan: bool,
 }
 
 impl Default for Settings {
@@ -53,6 +60,7 @@ impl Default for Settings {
             muted: false,
             shuffle: false,
             repeat: RepeatMode::Off,
+            auto_scan: true,
         }
     }
 }
@@ -124,6 +132,10 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
 pub struct AppPaths {
     pub settings_file: Option<PathBuf>,
     pub cache_file: Option<PathBuf>,
+    /// The queue and the position in the current track.
+    pub queue_file: Option<PathBuf>,
+    /// The window's size, position and maximised state.
+    pub window_file: Option<PathBuf>,
 }
 
 impl AppPaths {
@@ -140,6 +152,8 @@ impl AppPaths {
             Some(dirs) => Self {
                 settings_file: Some(dirs.config_dir().join(SETTINGS_FILE)),
                 cache_file: Some(dirs.cache_dir().join(CACHE_FILE)),
+                queue_file: Some(dirs.config_dir().join(QUEUE_FILE)),
+                window_file: Some(dirs.config_dir().join(WINDOW_FILE)),
             },
             None => {
                 log::warn!("no home folder: settings and the library cache are not kept");
@@ -148,12 +162,19 @@ impl AppPaths {
         }
     }
 
-    /// Both files in one folder (for tests and the self-test).
+    /// All the files in one folder (for tests and the self-test).
     pub fn in_folder(folder: &Path) -> Self {
         Self {
             settings_file: Some(folder.join(SETTINGS_FILE)),
             cache_file: Some(folder.join(CACHE_FILE)),
+            queue_file: Some(folder.join(QUEUE_FILE)),
+            window_file: Some(folder.join(WINDOW_FILE)),
         }
+    }
+
+    /// The folder of the cache file (where the covers found online are kept).
+    pub fn cache_folder(&self) -> Option<&Path> {
+        self.cache_file.as_deref().and_then(Path::parent)
     }
 }
 
@@ -171,6 +192,7 @@ mod tests {
         assert_eq!(settings.theme, Theme::Dark);
         assert_eq!(settings.music_folder, None);
         assert_eq!(settings.repeat, RepeatMode::Off);
+        assert!(settings.auto_scan, "the automatic scan is on by default");
     }
 
     #[test]
@@ -185,6 +207,7 @@ mod tests {
             muted: true,
             shuffle: true,
             repeat: RepeatMode::One,
+            auto_scan: false,
         };
         settings.save(&path).unwrap();
         let (read, warning) = Settings::load(&path);
@@ -195,6 +218,7 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"theme\": \"light\""), "{text}");
         assert!(text.contains("\"repeat\": \"one\""), "{text}");
+        assert!(text.contains("\"auto_scan\": false"), "{text}");
     }
 
     #[test]
@@ -222,6 +246,24 @@ mod tests {
     }
 
     #[test]
+    fn a_settings_file_of_an_older_version_turns_the_automatic_scan_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        // The settings file of 5.1.0, without `auto_scan`.
+        std::fs::write(
+            &path,
+            r#"{"music_folder": "/music", "online": false, "theme": "light", "volume": 0.5,
+                "muted": false, "shuffle": true, "repeat": "all"}"#,
+        )
+        .unwrap();
+        let (settings, warning) = Settings::load(&path);
+        assert_eq!(warning, None);
+        assert!(settings.auto_scan);
+        assert!(settings.shuffle);
+        assert_eq!(settings.theme, Theme::Light);
+    }
+
+    #[test]
     fn a_folder_in_place_of_the_file_is_reported() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, warning) = Settings::load(dir.path());
@@ -241,5 +283,8 @@ mod tests {
             paths.cache_file,
             Some(PathBuf::from("/tmp/x/library-cache.json"))
         );
+        assert_eq!(paths.queue_file, Some(PathBuf::from("/tmp/x/queue.json")));
+        assert_eq!(paths.window_file, Some(PathBuf::from("/tmp/x/window.ron")));
+        assert_eq!(paths.cache_folder(), Some(Path::new("/tmp/x")));
     }
 }

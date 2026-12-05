@@ -1702,6 +1702,9 @@ impl PlayerApp {
         let mut change_folder = false;
         let mut rescan = false;
         let mut online = self.settings.online;
+        let mut auto_scan = self.settings.auto_scan;
+        let watch_problem = self.watch_problem();
+        let fallback_every = self.scan_timing.fallback_every;
         let mut theme = self.settings.theme;
         let mut show_skipped = false;
         ScrollArea::vertical()
@@ -1755,6 +1758,23 @@ impl PlayerApp {
                             }
                         });
                     });
+                    group_hairline(ui, &palette);
+                    widgets::switch(ui, &mut auto_scan, "Scan automatically when files change");
+                    let note = match (&watch_problem, auto_scan) {
+                        (Some(problem), true) => problem.explanation(fallback_every),
+                        (None, true) => "Added, changed and removed files show up a few seconds \
+                                         after the changes stop."
+                            .to_owned(),
+                        (_, false) => "Changes show after Rescan or the next start.".to_owned(),
+                    };
+                    let colour = if watch_problem.is_some() && auto_scan {
+                        palette.warning
+                    } else {
+                        palette.weak_text
+                    };
+                    ui.add(
+                        egui::Label::new(RichText::new(note).size(13.0).color(colour)).wrap(),
+                    );
                 });
                 settings_group(ui, &palette, "Online extras", |ui| {
                     widgets::switch(ui, &mut online, "Find missing album covers online");
@@ -1817,6 +1837,9 @@ impl PlayerApp {
             });
         if online != self.settings.online {
             self.set_online(online);
+        }
+        if auto_scan != self.settings.auto_scan {
+            self.set_auto_scan(auto_scan);
         }
         if theme != self.settings.theme {
             self.set_theme(theme);

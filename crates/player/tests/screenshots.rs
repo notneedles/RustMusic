@@ -66,6 +66,8 @@ fn make_harness(
                     picker_start: Some(picker_start),
                     online_allowed: false,
                     shuffle_seed: Some(3),
+                    media: None,
+                    scan_timing: rustmusic_player::watcher::ScanTiming::default(),
                 },
             )
         })

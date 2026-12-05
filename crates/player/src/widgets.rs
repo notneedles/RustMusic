@@ -41,6 +41,8 @@ pub enum Icon {
     More,
     /// A small arrow pointing right, after a heading that opens a page.
     Chevron,
+    /// A cross: remove.
+    Close,
 }
 
 /// A point of `rect` given in fractions of its size.
@@ -292,6 +294,10 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             &[(0.36, 0.18), (0.68, 0.5), (0.36, 0.82)],
             stroke,
         ),
+        Icon::Close => {
+            polyline(painter, rect, &[(0.24, 0.24), (0.76, 0.76)], stroke);
+            polyline(painter, rect, &[(0.76, 0.24), (0.24, 0.76)], stroke);
+        }
     }
 }
 

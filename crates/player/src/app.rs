@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{self, Key, Modifiers, Popup, TextureHandle};
 use rustmusic_core::grouping::SearchResult;
@@ -17,11 +17,14 @@ use crate::cover_store::CoverStore;
 use crate::covers::CoverCache;
 use crate::folder_picker::{FolderPicker, PickerOutcome};
 use crate::loader::{LoadedLibrary, Loader, LoaderEvent};
+use crate::media::{self, MediaCommand, NowPlaying, SystemMediaControls};
 use crate::playback::{AudioOutput, Playback};
 use crate::queue::Rng;
+use crate::session::{SaveSchedule, SavedQueue};
 use crate::settings::{AppPaths, Settings, Theme};
 use crate::theme;
 use crate::views::{self, TrackSort};
+use crate::watcher::{FolderWatcher, ScanTiming, WatchProblem};
 
 /// How long a notice stays on screen, in seconds.
 const NOTICE_SECONDS: f64 = 6.0;
@@ -43,6 +46,10 @@ pub struct AppOptions {
     pub online_allowed: bool,
     /// Seed of the shuffle order (tests); from the clock when `None`.
     pub shuffle_seed: Option<u64>,
+    /// The system's media controls (media keys, the system's media panel), when set up.
+    pub media: Option<Box<dyn SystemMediaControls>>,
+    /// When the automatic scan asks for scans.
+    pub scan_timing: ScanTiming,
 }
 
 impl AppOptions {
@@ -55,6 +62,8 @@ impl AppOptions {
             picker_start: None,
             online_allowed: true,
             shuffle_seed: None,
+            media: None,
+            scan_timing: ScanTiming::default(),
         }
     }
 }
@@ -313,6 +322,20 @@ pub struct PlayerApp {
     pub(crate) focus_search: bool,
     pub(crate) seek_drag: Option<f32>,
     pub(crate) enter_pressed: bool,
+    pub(crate) media: Option<Box<dyn SystemMediaControls>>,
+    /// Watches the music folder for the automatic scan.
+    pub(crate) watcher: Option<FolderWatcher>,
+    pub(crate) scan_timing: ScanTiming,
+    /// A scan was asked for while one was running: run one more when it ends.
+    pub(crate) scan_again: bool,
+    /// The queue saved at the end of the last run, until the library is known.
+    pub(crate) saved_queue: Option<SavedQueue>,
+    /// Whether the saved queue was restored (or there was none); the queue is only saved
+    /// from then on, so that a start that ends early does not lose it.
+    pub(crate) queue_restored: bool,
+    pub(crate) save_schedule: SaveSchedule,
+    /// The upcoming row being dragged in the queue panel, and where it would go.
+    pub(crate) queue_drag: Option<(usize, usize)>,
 }
 
 impl PlayerApp {
@@ -345,6 +368,11 @@ impl PlayerApp {
             .and_then(std::path::Path::parent)
             .filter(|_| options.online_allowed)
             .map(|folder| CoverStore::new(folder.join("covers")));
+        let saved_queue = options
+            .paths
+            .queue_file
+            .as_deref()
+            .and_then(SavedQueue::load);
         let mut app = Self {
             ctx: ctx.clone(),
             paths: options.paths,
@@ -377,12 +405,21 @@ impl PlayerApp {
             focus_search: false,
             seek_drag: None,
             enter_pressed: false,
+            media: options.media,
+            watcher: None,
+            scan_timing: options.scan_timing,
+            scan_again: false,
+            saved_queue,
+            queue_restored: false,
+            save_schedule: SaveSchedule::default(),
+            queue_drag: None,
         };
         if let Some(warning) = warning {
             app.notify(warning);
         }
         if app.settings.music_folder.is_some() {
             app.start_scan(true);
+            app.start_watching();
         }
         app
     }
@@ -414,6 +451,16 @@ impl PlayerApp {
     /// Whether a scan is running.
     pub fn is_scanning(&self) -> bool {
         self.loader.is_some()
+    }
+
+    /// Whether the music folder is watched for the automatic scan (or scanned on a timer).
+    pub fn is_watching(&self) -> bool {
+        self.watcher.is_some()
+    }
+
+    /// Why the music folder is scanned on a timer instead of being watched, if it is.
+    pub fn watch_problem(&self) -> Option<WatchProblem> {
+        self.watcher.as_ref().and_then(FolderWatcher::problem)
     }
 
     /// Number of covers still being looked for.
@@ -533,6 +580,19 @@ impl PlayerApp {
         self.save_settings();
     }
 
+    /// Turns the automatic scan on or off.
+    pub fn set_auto_scan(&mut self, on: bool) {
+        if self.settings.auto_scan != on {
+            self.settings.auto_scan = on;
+            self.save_settings();
+            if on {
+                self.start_watching();
+            } else {
+                self.watcher = None;
+            }
+        }
+    }
+
     pub(crate) fn cycle_repeat(&mut self) {
         let repeat = self.playback.repeat().cycled();
         self.playback.set_repeat(repeat);
@@ -562,7 +622,38 @@ impl PlayerApp {
         self.welcome_message = None;
         self.tags = Arc::new(TagCache::new(TAG_CACHE_CAPACITY));
         self.open_root(Page::Home);
+        if let Some(loader) = self.loader.take() {
+            loader.cancel();
+        }
+        self.scan_again = false;
         self.start_scan(true);
+        self.start_watching();
+    }
+
+    /// Watches the music folder when the automatic scan is on (replacing an earlier watcher).
+    fn start_watching(&mut self) {
+        self.watcher = None;
+        if !self.settings.auto_scan {
+            return;
+        }
+        let Some(folder) = self.settings.music_folder.clone() else {
+            return;
+        };
+        let repaint_ctx = self.ctx.clone();
+        self.watcher = Some(FolderWatcher::start(
+            &folder,
+            &self.scan_timing,
+            Arc::new(move || repaint_ctx.request_repaint()),
+        ));
+    }
+
+    /// A scan asked for by the watcher: now, or after the one that is running.
+    fn scan_requested(&mut self) {
+        if self.loader.is_some() {
+            self.scan_again = true;
+        } else if self.settings.music_folder.is_some() && self.library.is_some() {
+            self.start_scan(false);
+        }
     }
 
     /// Scans the music folder again; unchanged files are not read again.
@@ -588,25 +679,90 @@ impl PlayerApp {
     }
 
     fn set_library(&mut self, loaded: LoadedLibrary) {
-        let view = Arc::new(LibraryView::new(loaded));
-        // A page about an album or artist that is gone goes back to the home page.
-        let missing = match &self.page {
-            Page::Album(id) => view.album(id).is_none(),
-            Page::Artist(id) => view.artist(id).is_none(),
-            _ => false,
-        };
-        if missing {
-            self.open_root(Page::Home);
+        // A scan that found nothing new changes nothing on screen (not even the selection).
+        let unchanged = self.library.as_ref().is_some_and(|current| {
+            let current = &current.loaded;
+            current.root == loaded.root
+                && current.library.tracks.len() == loaded.library.tracks.len()
+                && current.skipped.len() == loaded.skipped.len()
+                && current.modified == loaded.modified
+        });
+        if unchanged {
+            return;
         }
+        let view = Arc::new(LibraryView::new(loaded));
+        // A page about an album or artist that is gone goes back to its list.
+        let replacement = match &self.page {
+            Page::Album(id) if view.album(id).is_none() => Some(Page::Albums),
+            Page::Artist(id) if view.artist(id).is_none() => Some(Page::Artists),
+            _ => None,
+        };
         self.history.retain(|page| match page {
             Page::Album(id) => view.album(id).is_some(),
             Page::Artist(id) => view.artist(id).is_some(),
             _ => true,
         });
+        if let Some(page) = replacement {
+            if self.history.last() == Some(&page) {
+                self.history.pop();
+            }
+            self.page = page;
+        }
+        self.history.dedup();
         self.library = Some(view);
         self.search_cache = None;
         self.sorted = None;
         self.selection = None;
+    }
+
+    /// Puts back the queue of the last run, once, when the first scan has finished (so that
+    /// tracks deleted since are known to be gone).
+    fn restore_queue(&mut self) {
+        if self.queue_restored {
+            return;
+        }
+        self.queue_restored = true;
+        let (Some(saved), Some(library)) = (self.saved_queue.take(), self.library.clone()) else {
+            return;
+        };
+        if !self.playback.queue().is_empty() {
+            return;
+        }
+        let tracks: HashMap<&str, &Track> = library
+            .tracks()
+            .iter()
+            .map(|track| (track.path.as_str(), track))
+            .collect();
+        if let Some(restored) = saved.resolve(|path| tracks.get(path).map(|track| (*track).clone()))
+        {
+            self.playback.restore(
+                restored.tracks,
+                restored.order,
+                restored.position,
+                restored.elapsed,
+            );
+        }
+    }
+
+    /// Saves the queue when it changed, when playback was paused or stopped, and every few
+    /// seconds while music plays; always with `now`.
+    fn save_queue(&mut self, now: bool) {
+        if !self.queue_restored {
+            return;
+        }
+        let due = self.save_schedule.due(
+            self.playback.queue().revision(),
+            self.playback.status(),
+            Instant::now(),
+        );
+        if !(due || now) {
+            return;
+        }
+        if let Some(path) = &self.paths.queue_file
+            && let Err(error) = SavedQueue::of(&self.playback).save(path)
+        {
+            log::warn!("cannot save the queue to {}: {error}", path.display());
+        }
     }
 
     fn handle_loader(&mut self) {
@@ -623,14 +779,20 @@ impl PlayerApp {
                 LoaderEvent::Progress { done, total } => self.progress = Some((done, total)),
                 LoaderEvent::Finished(loaded) => {
                     self.set_library(loaded);
+                    self.restore_queue();
                     self.progress = None;
                     self.loader = None;
+                    if std::mem::take(&mut self.scan_again) {
+                        self.start_scan(false);
+                    }
                     return;
                 }
                 LoaderEvent::Failed(message) => {
                     self.library = None;
                     self.progress = None;
                     self.loader = None;
+                    self.watcher = None;
+                    self.scan_again = false;
                     self.open_root(Page::Home);
                     self.welcome_message = Some(format!("{message} Choose it again."));
                     return;
@@ -770,7 +932,31 @@ impl PlayerApp {
     /// Everything that is not drawing: background results, playback, keyboard shortcuts.
     fn before_frame(&mut self, ctx: &egui::Context) {
         self.handle_loader();
+        if self
+            .watcher
+            .as_ref()
+            .is_some_and(FolderWatcher::take_request)
+        {
+            self.scan_requested();
+        }
         self.covers.poll(ctx);
+        let commands = self
+            .media
+            .as_mut()
+            .map(|media| media.poll())
+            .unwrap_or_default();
+        for command in commands {
+            if !media::apply(&command, &mut self.playback) {
+                match command {
+                    MediaCommand::Raise => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
+                    MediaCommand::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                    _ => {}
+                }
+            }
+        }
         self.playback.tick();
         for notice in self.playback.take_notices() {
             self.notify(notice);
@@ -816,7 +1002,8 @@ impl PlayerApp {
         self.enter_pressed = enter;
     }
 
-    /// Plays the selected track when Enter was pressed.
+    /// Plays the selected track when Enter was pressed; tells the system what plays and saves
+    /// the queue when needed.
     fn after_frame(&mut self) {
         if self.enter_pressed
             && let Some((list, index)) = self.selection.clone()
@@ -824,6 +1011,11 @@ impl PlayerApp {
             self.play_from(&list, index);
         }
         self.enter_pressed = false;
+        if let Some(media) = &mut self.media {
+            let now = NowPlaying::of(&self.playback);
+            media.publish(now.as_ref());
+        }
+        self.save_queue(false);
     }
 
     /// Draws one frame of the application into `ui` (the whole window).
@@ -859,10 +1051,13 @@ impl PlayerApp {
 
     /// Stops playback and background work (the window is closing).
     pub fn shutdown(&mut self) {
+        // The queue first, while the position in the current track is still known.
+        self.save_queue(true);
         self.playback.shutdown();
         if let Some(loader) = self.loader.take() {
             loader.cancel();
         }
+        self.watcher = None;
         self.save_settings();
     }
 }
@@ -874,6 +1069,12 @@ impl eframe::App for PlayerApp {
 
     fn on_exit(&mut self) {
         self.shutdown();
+    }
+
+    /// eframe keeps only the window's size and position (in `window.ron`), not the state of
+    /// the interface.
+    fn persist_egui_memory(&self) -> bool {
+        false
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

@@ -9,8 +9,10 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use crate::app::{AppOptions, Page, PlayerApp};
+use crate::media::SystemMediaControls;
 use crate::settings::AppPaths;
-use crate::{audio, fixture, native_options};
+use crate::watcher::ScanTiming;
+use crate::{audio, fixture, media, native_options};
 
 /// Longest time the self-test may take.
 const TIME_LIMIT: Duration = Duration::from_secs(90);
@@ -18,6 +20,8 @@ const TIME_LIMIT: Duration = Duration::from_secs(90);
 const FRAMES_PER_PAGE: u32 = 15;
 
 type Outcome = Arc<Mutex<Option<Result<String, String>>>>;
+/// The line saying whether the system's media controls were set up.
+type MediaLine = Arc<Mutex<Option<String>>>;
 
 /// Runs the self-test and returns the exit status.
 pub fn run() -> ExitCode {
@@ -40,8 +44,10 @@ fn self_test() -> Result<String, String> {
     let paths = AppPaths::in_folder(&work.path().join("config"));
     let outcome: Outcome = Arc::new(Mutex::new(None));
     let app_outcome = Arc::clone(&outcome);
+    let media_line: MediaLine = Arc::new(Mutex::new(None));
+    let app_media_line = Arc::clone(&media_line);
     let expected = summary.tracks;
-    let mut options = native_options();
+    let mut options = native_options(&paths);
     options.viewport = options.viewport.with_title("RustMusic self-test");
     eframe::run_native(
         "RustMusic self-test",
@@ -49,6 +55,12 @@ fn self_test() -> Result<String, String> {
         Box::new(move |cc| {
             let ctx = cc.egui_ctx.clone();
             let output = audio::RodioOutput::open(Arc::new(move || ctx.request_repaint()));
+            let cache = paths.cache_folder().map(std::path::Path::to_path_buf);
+            let (media, line) =
+                media::start_for_window(cc, cache.map(|folder| folder.join("now-playing")), None);
+            *app_media_line
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(line);
             let app = PlayerApp::new(
                 &cc.egui_ctx,
                 AppOptions {
@@ -58,6 +70,8 @@ fn self_test() -> Result<String, String> {
                     picker_start: None,
                     online_allowed: false,
                     shuffle_seed: Some(1),
+                    media: media.map(|media| Box::new(media) as Box<dyn SystemMediaControls>),
+                    scan_timing: ScanTiming::default(),
                 },
             );
             Ok(Box::new(SelfTest {
@@ -72,6 +86,13 @@ fn self_test() -> Result<String, String> {
         }),
     )
     .map_err(|error| format!("the window could not be opened: {error}"))?;
+    if let Some(line) = media_line
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+    {
+        println!("rustmusic self-test: {line}");
+    }
     let result = outcome
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
