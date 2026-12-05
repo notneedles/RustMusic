@@ -79,20 +79,12 @@ pub enum Page {
     Artists,
     Tracks,
     Settings,
+    /// The search field and what it finds.
+    Search,
     /// An album, by id.
     Album(String),
     /// An artist, by id.
     Artist(String),
-}
-
-impl Page {
-    /// Whether search results replace this page while the search box has text.
-    pub fn is_list(&self) -> bool {
-        matches!(
-            self,
-            Self::Home | Self::RecentlyAdded | Self::Albums | Self::Artists | Self::Tracks
-        )
-    }
 }
 
 /// A list a track can be played from; the rest of it is queued.
@@ -487,6 +479,23 @@ impl PlayerApp {
 
     pub fn search_text(&self) -> &str {
         &self.search
+    }
+
+    /// Replaces the text of the search field (the self-test).
+    pub fn set_search_text(&mut self, text: &str) {
+        text.clone_into(&mut self.search);
+    }
+
+    /// Opens the search page with its field focused: from the sidebar (`from_sidebar`, which
+    /// forgets the history like the other entries of the sidebar) or from the keyboard (which
+    /// keeps it, so that Escape goes back).
+    pub fn open_search(&mut self, from_sidebar: bool) {
+        if from_sidebar {
+            self.open_root(Page::Search);
+        } else {
+            self.open(Page::Search);
+        }
+        self.focus_search = true;
     }
 
     /// The notices on screen, then those waiting for the next frame drawn.
@@ -1019,7 +1028,7 @@ impl PlayerApp {
             self.playback.toggle();
         }
         if find && self.library.is_some() {
-            self.focus_search = true;
+            self.open_search(false);
         }
         if escape {
             self.back();

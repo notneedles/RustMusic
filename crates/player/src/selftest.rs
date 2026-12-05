@@ -150,6 +150,7 @@ impl SelfTest {
             first_artist,
             Some(Page::Tracks),
             Some(Page::Settings),
+            Some(Page::Search),
             Some(Page::Home),
         ]
         .into_iter()
@@ -216,6 +217,10 @@ impl eframe::App for SelfTest {
         }
         match pages.get(self.step) {
             Some(page) => {
+                if *page == Page::Search {
+                    // The search page with results: the field is filled as if typed.
+                    self.app.set_search_text("night");
+                }
                 self.app.open_root(page.clone());
                 self.step += 1;
             }

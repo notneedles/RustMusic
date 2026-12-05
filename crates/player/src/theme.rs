@@ -103,8 +103,6 @@ impl Palette {
     }
 }
 
-/// Space around the content of the pages.
-pub const PAGE_MARGIN: i8 = 32;
 /// Rounding of album covers in grids and shelves.
 pub const CARD_RADIUS: u8 = 10;
 /// Rounding of the floating panels (the sidebar and the queue).

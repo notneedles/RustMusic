@@ -16,21 +16,30 @@ use crate::app::{LibraryView, ListId, Page, PlayerApp};
 use crate::bar::PILL_SPACE;
 use crate::covers::{Cover, CoverRequest};
 use crate::formats::{self, count, format_duration, format_total, group_thousands};
+use crate::layout;
 use crate::settings::Theme;
-use crate::theme::{CARD_RADIUS, PAGE_MARGIN, PANEL_INSET, Palette, Weight, font};
+use crate::theme::{CARD_RADIUS, PANEL_INSET, Palette, Weight, font};
 use crate::views::{TrackColumn, track_artist};
 use crate::widgets::{self, Icon, IconLook};
 
 /// Height of a track row.
 const ROW_HEIGHT: f32 = 44.0;
+/// Height of a row of an album's track list.
+const ALBUM_ROW_HEIGHT: f32 = 50.0;
+/// Width of the number column of an album's track list (the title starts after it).
+const NUMBER_COLUMN: f32 = 48.0;
 /// Height of a two-line row (search results, artists).
 const TALL_ROW_HEIGHT: f32 = 56.0;
 /// Height of a row of the tracks shelf on the home page.
-const SHELF_ROW_HEIGHT: f32 = 56.0;
-/// Width (and height of the cover) of a card on the recently added shelf.
-const SHELF_CARD: f32 = 212.0;
-/// Size of an artist's round picture on the artists shelf.
-const ARTIST_PICTURE: f32 = 128.0;
+const SHELF_ROW_HEIGHT: f32 = 60.0;
+/// Width the cards of the recently added shelf aim for, and the space between them.
+const SHELF_CARD_TARGET: f32 = 300.0;
+const SHELF_GAP: f32 = 24.0;
+/// Height of the text above a shelf card's cover.
+const SHELF_CARD_TEXT: f32 = 66.0;
+/// Size the round pictures of the artists shelf aim for, and the space between them.
+const ARTIST_PICTURE_TARGET: f32 = 160.0;
+const ARTIST_GAP: f32 = 28.0;
 /// How many albums, rows of tracks and artists the home page shows.
 const HOME_ALBUMS: usize = 12;
 const HOME_TRACK_ROWS: usize = 4;
@@ -43,8 +52,14 @@ const SEARCH_ALBUMS: usize = 12;
 const SEARCH_TRACKS: usize = 100;
 /// Width of the sidebar panel (without the space around it).
 const SIDEBAR_WIDTH: f32 = 236.0;
+/// Height of an entry of the sidebar.
+const NAV_ROW_HEIGHT: f32 = 34.0;
 /// Space above the page title.
 const PAGE_TOP: i8 = 22;
+/// Widest the search page's field gets.
+const SEARCH_FIELD_MAX: f32 = 720.0;
+/// Height of the search page's field.
+const SEARCH_FIELD_HEIGHT: f32 = 48.0;
 /// Room left under the last row of every page, so that it can be scrolled out from under the
 /// floating player.
 pub const BOTTOM_ROOM: f32 = PILL_SPACE + 28.0;
@@ -63,11 +78,14 @@ impl Grid {
     /// Height of the text under a card's cover.
     const TEXT: f32 = 58.0;
 
+    /// A grid `width` wide: cells of about 210 points (at least 150), stretched so that each
+    /// row fills the width.
     pub fn new(width: f32, count: usize) -> Self {
-        let gap = 24.0;
-        let min_card = 172.0;
-        let columns = (((width + gap) / (min_card + gap)).floor() as usize).max(1);
-        let card = ((width - gap * (columns as f32 - 1.0)) / columns as f32).clamp(80.0, 250.0);
+        let layout::Columns {
+            count: columns,
+            width: card,
+            gap,
+        } = layout::grid_columns(width, 210.0, 150.0, 24.0);
         Self {
             columns,
             card,
@@ -96,17 +114,6 @@ impl Grid {
                 row as f32 * self.row_height,
             );
         Rect::from_min_size(min, vec2(self.card, self.card + Self::TEXT))
-    }
-}
-
-/// How many columns the tracks shelf of the home page has in `width`.
-pub fn shelf_columns(width: f32) -> usize {
-    if width >= 860.0 {
-        3
-    } else if width >= 540.0 {
-        2
-    } else {
-        1
     }
 }
 
@@ -172,6 +179,11 @@ fn paint_avatar(ui: &Ui, center: egui::Pos2, radius: f32, name: &str) {
 
 /// The eyebrow of an album card: its genre and year, or "Album".
 fn album_eyebrow(album: &Album) -> String {
+    genre_and_year(album).unwrap_or_else(|| "Album".to_owned())
+}
+
+/// An album's genre and year ("Jazz · 2014"), leaving out what is missing.
+fn genre_and_year(album: &Album) -> Option<String> {
     let genre = album
         .tracks
         .iter()
@@ -182,11 +194,7 @@ fn album_eyebrow(album: &Album) -> String {
         .into_iter()
         .chain(album.year.map(|year| year.to_string()))
         .collect();
-    if parts.is_empty() {
-        "Album".to_owned()
-    } else {
-        parts.join(" · ")
-    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 /// A clickable full-width row at `rect`, named `label`; the caller paints it. Hover and
@@ -279,13 +287,49 @@ fn table_columns(width: f32) -> [(f32, f32); 4] {
     ]
 }
 
-/// A large page title (bold, display size, slightly tight).
-fn page_title(ui: &mut Ui, text: &str) {
+/// A large page title (bold, display size, slightly tight), `size` points.
+fn page_title(ui: &mut Ui, text: &str, size: f32) {
     ui.label(
         RichText::new(text)
-            .font(font(Weight::Display, 34.0))
+            .font(font(Weight::Display, size))
             .extra_letter_spacing(-0.5),
     );
+}
+
+/// Lays out `text` wrapped to `width`, on at most `rows` lines (the last one cut with `…`).
+fn wrapped(
+    painter: &egui::Painter,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    width: f32,
+    rows: usize,
+    letter_spacing: f32,
+) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        &formats::visual_order(text),
+        0.0,
+        egui::text::TextFormat {
+            font_id: font,
+            extra_letter_spacing: letter_spacing,
+            color,
+            ..Default::default()
+        },
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width: width.max(1.0),
+        max_rows: rows,
+        break_anywhere: false,
+        overflow_character: Some('…'),
+    };
+    painter.layout_job(job)
+}
+
+/// Gives painted text a place in the accessibility tree (for screen readers and tests).
+fn text_node(ui: &Ui, rect: Rect, id: Id, text: &str) {
+    ui.interact(rect, id, Sense::hover())
+        .widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
 }
 
 impl PlayerApp {
@@ -348,6 +392,7 @@ impl PlayerApp {
     /// The sidebar: a floating rounded panel inset from the edges of the window.
     pub(crate) fn sidebar(&mut self, ui: &mut Ui) {
         let mut open: Option<Page> = None;
+        let mut search = false;
         let mut show_skipped = false;
         let inset = PANEL_INSET;
         egui::Panel::left("sidebar")
@@ -364,45 +409,44 @@ impl PlayerApp {
                 let palette = widgets::palette(ui);
                 let panel = ui.max_rect();
                 widgets::paint_panel(ui.painter(), panel, &palette);
-                let inner = panel.shrink2(vec2(10.0, 14.0));
+                let inner = panel.shrink2(vec2(12.0, 16.0));
                 ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.add_space(6.0);
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        ui.add_space(8.0);
                         if let Some(icon) = &self.icon {
                             ui.add(
                                 egui::Image::from_texture(SizedTexture::from_handle(icon))
-                                    .fit_to_exact_size(Vec2::splat(26.0)),
+                                    .fit_to_exact_size(Vec2::splat(36.0)),
                             );
                         }
                         ui.label(
                             RichText::new("RustMusic")
-                                .font(font(Weight::Bold, 16.0))
-                                .extra_letter_spacing(-0.2),
+                                .font(font(Weight::Display, 21.0))
+                                .extra_letter_spacing(-0.4),
                         );
                     });
-                    ui.add_space(14.0);
-                    self.search_field(ui);
-                    ui.add_space(10.0);
+                    ui.add_space(24.0);
 
-                    // While search results are shown, no page is highlighted.
-                    let searching = !self.search.trim().is_empty() && self.page.is_list();
                     let is_selected = |page: &Page| {
-                        !searching
-                            && (self.page == *page
-                                || (*page == Page::Albums && matches!(self.page, Page::Album(_)))
-                                || (*page == Page::Artists && matches!(self.page, Page::Artist(_))))
+                        self.page == *page
+                            || (*page == Page::Albums && matches!(self.page, Page::Album(_)))
+                            || (*page == Page::Artists && matches!(self.page, Page::Artist(_)))
                     };
+                    if nav_item(ui, Icon::Search, "Search", is_selected(&Page::Search)).clicked() {
+                        search = true;
+                    }
                     if nav_item(ui, Icon::Home, "Home", is_selected(&Page::Home)).clicked() {
                         open = Some(Page::Home);
                     }
-                    ui.add_space(14.0);
+                    ui.add_space(18.0);
                     ui.horizontal(|ui| {
-                        ui.add_space(10.0);
+                        ui.add_space(12.0);
                         widgets::caption(ui, "Library");
                     });
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
                     let items = [
                         (Icon::Recent, "Recently Added", Page::RecentlyAdded),
                         (Icon::Artists, "Artists", Page::Artists),
@@ -428,63 +472,14 @@ impl PlayerApp {
                     });
                 });
             });
+        if search {
+            self.open_search(true);
+        }
         if let Some(page) = open {
-            self.search.clear();
             self.open_root(page);
         }
         if show_skipped {
             self.show_skipped = true;
-        }
-    }
-
-    /// The search field at the top of the sidebar: a rounded field with a magnifier.
-    fn search_field(&mut self, ui: &mut Ui) {
-        let palette = widgets::palette(ui);
-        // On the light panel the field is white, on the dark one a raised grey.
-        let fill = if ui.visuals().dark_mode {
-            palette.raised
-        } else {
-            palette.background
-        };
-        let frame = Frame::new()
-            .fill(fill)
-            .stroke(Stroke::new(1.0, palette.separator))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::symmetric(8, 0));
-        let mut changed = false;
-        frame.show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let (icon, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                widgets::paint_icon(ui.painter(), icon, Icon::Search, palette.weak_text);
-                let search = ui.add(
-                    egui::TextEdit::singleline(&mut self.search)
-                        .id(Id::unique("search"))
-                        .hint_text("Search")
-                        .font(font(Weight::Regular, 13.5))
-                        // The text sits at the top of the space inside this margin, so the top
-                        // margin centres its letters on the field and the magnifier (measured
-                        // on the screenshots). With a custom frame, `TextEdit::margin` is
-                        // ignored: the margin belongs to the frame.
-                        .frame(egui::Frame::NONE.inner_margin(Margin {
-                            left: 4,
-                            right: 4,
-                            top: 7,
-                            bottom: 0,
-                        }))
-                        .desired_width(ui.available_width())
-                        .min_size(vec2(0.0, 30.0)),
-                );
-                if self.focus_search {
-                    search.request_focus();
-                    self.focus_search = false;
-                }
-                changed = search.changed();
-            });
-        });
-        if changed && !self.page.is_list() && !self.search.trim().is_empty() {
-            // Typing on another page goes back to the lists to show the results.
-            self.page = Page::Albums;
-            self.history.clear();
         }
     }
 
@@ -493,10 +488,12 @@ impl PlayerApp {
     /// Draws the page and returns the whole main area (for the floating player).
     pub(crate) fn main_area(&mut self, ui: &mut Ui) -> Rect {
         let palette = widgets::palette(ui);
+        let margin = layout::page_margin(ui.available_rect_before_wrap().width());
+        let side = margin as i8;
         egui::CentralPanel::default()
             .frame(Frame::new().fill(palette.background).inner_margin(Margin {
-                left: PAGE_MARGIN,
-                right: PAGE_MARGIN,
+                left: side,
+                right: side,
                 top: PAGE_TOP,
                 bottom: 0,
             }))
@@ -504,9 +501,8 @@ impl PlayerApp {
                 // The album page paints the colour of its cover behind its header.
                 if let Page::Album(id) = &self.page
                     && let Some(colour) = self.covers.colour(id)
-                    && self.search.trim().is_empty()
                 {
-                    paint_header_gradient(ui, colour);
+                    paint_header_gradient(ui, colour, margin);
                 }
                 self.top_bar(ui);
                 ui.add_space(10.0);
@@ -521,11 +517,6 @@ impl PlayerApp {
                     });
                     return;
                 };
-                let searching = !self.search.trim().is_empty() && self.page.is_list();
-                if searching {
-                    self.search_page(ui, &library);
-                    return;
-                }
                 match self.page.clone() {
                     Page::Home => self.home_page(ui, &library),
                     Page::RecentlyAdded => {
@@ -539,6 +530,7 @@ impl PlayerApp {
                     Page::Artists => self.artists_page(ui, &library),
                     Page::Tracks => self.tracks_page(ui, &library),
                     Page::Settings => self.settings_page(ui, &library),
+                    Page::Search => self.search_page(ui, &library),
                     Page::Album(id) => self.album_page(ui, &library, &id),
                     Page::Artist(id) => self.artist_page(ui, &library, &id),
                 }
@@ -548,31 +540,28 @@ impl PlayerApp {
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
-        let searching = !self.search.trim().is_empty() && self.page.is_list();
-        let title = if searching {
-            "Search"
-        } else {
-            match self.page {
-                Page::Home => "Home",
-                Page::RecentlyAdded => "Recently Added",
-                Page::Albums => "Albums",
-                Page::Artists => "Artists",
-                Page::Tracks => "Tracks",
-                Page::Settings => "Settings",
-                Page::Album(_) | Page::Artist(_) => "",
-            }
+        let title = match self.page {
+            Page::Home => "Home",
+            Page::RecentlyAdded => "Recently Added",
+            Page::Albums => "Albums",
+            Page::Artists => "Artists",
+            Page::Tracks => "Tracks",
+            Page::Settings => "Settings",
+            Page::Search => "Search",
+            Page::Album(_) | Page::Artist(_) => "",
         };
+        let size = layout::title_size(ui.available_width());
         let mut back = false;
         let mut rescan = false;
         ui.horizontal(|ui| {
-            ui.set_min_height(46.0);
+            ui.set_min_height(48.0);
             if !self.history.is_empty()
                 && widgets::icon_button(ui, Icon::Back, "Back", 34.0, IconLook::Strong).clicked()
             {
                 back = true;
             }
             if !title.is_empty() {
-                page_title(ui, title);
+                page_title(ui, title, size);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let scanning = self.loader.is_some();
@@ -621,17 +610,17 @@ impl PlayerApp {
                     if section_link(ui, "Recently Added", "Show all recently added albums") {
                         open = Some(Page::RecentlyAdded);
                     }
-                    ui.add_space(10.0);
-                    self.album_shelf(ui, &albums);
                     ui.add_space(12.0);
+                    self.album_shelf(ui, &albums);
+                    ui.add_space(18.0);
                 }
 
                 if section_link(ui, "Tracks", "Show all tracks") {
                     open = Some(Page::Tracks);
                 }
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 self.track_shelf(ui, library);
-                ui.add_space(30.0);
+                ui.add_space(36.0);
 
                 let artists: Vec<(&Artist, &Album)> =
                     library.recent_artists().take(HOME_ARTISTS).collect();
@@ -639,7 +628,7 @@ impl PlayerApp {
                     if section_link(ui, "Artists", "Show all artists") {
                         open = Some(Page::Artists);
                     }
-                    ui.add_space(12.0);
+                    ui.add_space(14.0);
                     if let Some(id) = self.artist_shelf(ui, &artists) {
                         open = Some(Page::Artist(id));
                     }
@@ -651,18 +640,25 @@ impl PlayerApp {
         }
     }
 
-    /// A row of large album cards that scrolls sideways.
+    /// A row of large album cards that scrolls sideways; the cards fill the row, with the
+    /// start of the next one showing when there are more.
     fn album_shelf(&mut self, ui: &mut Ui, albums: &[&Album]) {
+        let shelf = layout::shelf(
+            ui.available_width(),
+            SHELF_CARD_TARGET,
+            SHELF_GAP,
+            albums.len(),
+        );
         let mut action = None;
         ScrollArea::horizontal()
             .id_salt("home-albums")
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 20.0;
+                    ui.spacing_mut().item_spacing.x = shelf.gap;
                     for album in albums {
                         let (rect, _) = ui.allocate_exact_size(
-                            vec2(SHELF_CARD, SHELF_CARD + 62.0),
+                            vec2(shelf.card, shelf.card + SHELF_CARD_TEXT),
                             Sense::hover(),
                         );
                         match self.shelf_card(ui, rect, album) {
@@ -682,7 +678,7 @@ impl PlayerApp {
     }
 
     /// A card of the album shelf: a small grey eyebrow, the title and the artist over a large
-    /// cover.
+    /// cover, all aligned on the cover's left edge.
     fn shelf_card(&mut self, ui: &Ui, rect: Rect, album: &Album) -> CardAction {
         let palette = widgets::palette(ui);
         let id = Id::unique(("shelf-card", &album.id));
@@ -697,28 +693,24 @@ impl PlayerApp {
             return CardAction::None;
         }
         let painter = ui.painter();
-        let width = rect.width() - 2.0;
+        let width = rect.width();
         let eyebrow = widgets::eyebrow(painter, &album_eyebrow(album), palette.weak_text, width);
         let eyebrow_height = eyebrow.size().y;
-        painter.galley(
-            pos2(rect.left() + 1.0, rect.top()),
-            eyebrow,
-            palette.weak_text,
-        );
-        let title_top = rect.top() + eyebrow_height + 3.0;
+        painter.galley(rect.left_top(), eyebrow, palette.weak_text);
+        let title_top = rect.top() + eyebrow_height + 4.0;
         let title_height = widgets::paint_line(
             painter,
-            pos2(rect.left() + 1.0, title_top),
+            pos2(rect.left(), title_top),
             &album.name,
-            font(Weight::Medium, 14.5),
+            font(Weight::Medium, 15.5),
             palette.text,
             width,
         );
         widgets::paint_line(
             painter,
-            pos2(rect.left() + 1.0, title_top + title_height + 1.0),
+            pos2(rect.left(), title_top + title_height + 1.0),
             &album.artist,
-            font(Weight::Regular, 13.5),
+            font(Weight::Regular, 14.5),
             palette.weak_text,
             width,
         );
@@ -734,29 +726,24 @@ impl PlayerApp {
         }
     }
 
-    /// The recently added tracks as a grid of compact rows, filled column by column.
+    /// The recently added tracks as a grid of compact rows, filled column by column; the
+    /// columns share the width evenly.
     fn track_shelf(&mut self, ui: &mut Ui, library: &Arc<LibraryView>) {
         let width = ui.available_width();
-        let columns = shelf_columns(width);
-        let gap = 28.0;
-        let column_width = (width - gap * (columns as f32 - 1.0)) / columns as f32;
+        let columns = layout::track_columns(width);
         let tracks: Vec<&Track> = library
             .recent_tracks()
-            .take(HOME_TRACK_ROWS * columns)
+            .take(HOME_TRACK_ROWS * columns.count)
             .collect();
-        let rows = tracks.len().div_ceil(columns).max(1);
+        let rows = tracks.len().div_ceil(columns.count).max(1);
         let (area, _) =
             ui.allocate_exact_size(vec2(width, rows as f32 * SHELF_ROW_HEIGHT), Sense::hover());
         let list = ListId::RecentTracks;
         for (index, track) in tracks.into_iter().enumerate() {
             let (column, row) = (index / rows, index % rows);
             let rect = Rect::from_min_size(
-                area.min
-                    + vec2(
-                        column as f32 * (column_width + gap),
-                        row as f32 * SHELF_ROW_HEIGHT,
-                    ),
-                vec2(column_width, SHELF_ROW_HEIGHT),
+                area.min + vec2(columns.left(column), row as f32 * SHELF_ROW_HEIGHT),
+                vec2(columns.width, SHELF_ROW_HEIGHT),
             );
             let kind = RowKind::Compact {
                 hairline: row + 1 < rows,
@@ -768,16 +755,23 @@ impl PlayerApp {
     /// A row of round artist pictures with their names, that scrolls sideways. Returns the
     /// artist clicked, if any.
     fn artist_shelf(&mut self, ui: &mut Ui, artists: &[(&Artist, &Album)]) -> Option<String> {
+        let shelf = layout::shelf(
+            ui.available_width(),
+            ARTIST_PICTURE_TARGET,
+            ARTIST_GAP,
+            artists.len(),
+        );
+        let size = shelf.card;
         let mut open = None;
         ScrollArea::horizontal()
             .id_salt("home-artists")
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 24.0;
+                    ui.spacing_mut().item_spacing.x = shelf.gap;
                     for (artist, album) in artists {
-                        let size = vec2(ARTIST_PICTURE, ARTIST_PICTURE + 30.0);
-                        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                        let (rect, response) =
+                            ui.allocate_exact_size(vec2(size, size + 34.0), Sense::click());
                         response
                             .widget_info(|| WidgetInfo::labeled(Role::Button, true, &artist.name));
                         if response.clicked() {
@@ -786,26 +780,16 @@ impl PlayerApp {
                         if !ui.is_rect_visible(rect) {
                             continue;
                         }
-                        let picture = Rect::from_min_size(rect.min, Vec2::splat(ARTIST_PICTURE));
+                        let picture = Rect::from_min_size(rect.min, Vec2::splat(size));
                         self.paint_artist_picture(ui, picture, &artist.name, Some(*album));
-                        let palette = widgets::palette(ui);
                         if response.hovered() {
                             ui.painter().circle_filled(
                                 picture.center(),
-                                ARTIST_PICTURE / 2.0,
+                                size / 2.0,
                                 Color32::from_black_alpha(40),
                             );
                         }
-                        let galley = widgets::one_line(
-                            ui.painter(),
-                            &artist.name,
-                            font(Weight::Medium, 13.5),
-                            palette.text,
-                            ARTIST_PICTURE,
-                        );
-                        let x = picture.center().x - galley.size().x / 2.0;
-                        ui.painter()
-                            .galley(pos2(x, picture.bottom() + 9.0), galley, palette.text);
+                        paint_centred_name(ui, picture, &artist.name, None);
                     }
                 });
                 ui.add_space(14.0);
@@ -890,6 +874,8 @@ impl PlayerApp {
         }
     }
 
+    /// A card of a grid: the cover, then the title and the artist (and year) aligned on the
+    /// cover's left edge.
     fn album_card(&mut self, ui: &mut Ui, rect: Rect, album: &Album) -> CardAction {
         let palette = widgets::palette(ui);
         let id = Id::unique(("album-card", &album.id));
@@ -907,11 +893,11 @@ impl PlayerApp {
         let text_top = cover_rect.bottom() + 10.0;
         let height = widgets::paint_line(
             painter,
-            pos2(rect.left() + 1.0, text_top),
+            pos2(rect.left(), text_top),
             &album.name,
             font(Weight::Medium, 14.5),
             palette.text,
-            rect.width() - 2.0,
+            rect.width(),
         );
         let subtitle = match album.year {
             Some(year) => format!("{} · {year}", album.artist),
@@ -919,11 +905,11 @@ impl PlayerApp {
         };
         widgets::paint_line(
             painter,
-            pos2(rect.left() + 1.0, text_top + height + 2.0),
+            pos2(rect.left(), text_top + height + 2.0),
             &subtitle,
             font(Weight::Regular, 13.0),
             palette.weak_text,
-            rect.width() - 2.0,
+            rect.width(),
         );
         if play.clicked() {
             CardAction::Play
@@ -935,93 +921,32 @@ impl PlayerApp {
     }
 
     fn album_page(&mut self, ui: &mut Ui, library: &Arc<LibraryView>, id: &str) {
-        let palette = widgets::palette(ui);
         let Some(album) = library.album(id) else {
             empty_message(ui, "This album is no longer in the library.");
             return;
         };
         let list = ListId::Album(album.id.clone());
-        let mut play = false;
-        let mut shuffle = false;
-        let mut open_artist = None;
+        let mut header = HeaderAction::default();
         ScrollArea::vertical()
             .id_salt(("album-page", id))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.add_space(6.0);
-                ui.horizontal_top(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(240.0), Sense::hover());
-                    let cover = self.covers.get(&album.id, || album_cover_request(album));
-                    widgets::paint_cover(ui, rect, cover, CARD_RADIUS);
-                    ui.add_space(26.0);
-                    ui.vertical(|ui| {
-                        ui.add_space(52.0);
-                        widgets::caption(ui, "Album");
-                        ui.add_space(2.0);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(formats::visual_order(&album.name))
-                                    .font(font(Weight::Display, 34.0))
-                                    .extra_letter_spacing(-0.5),
-                            )
-                            .wrap(),
-                        );
-                        let artist = ui.add(egui::Link::new(
-                            RichText::new(formats::visual_order(&album.artist))
-                                .font(font(Weight::Medium, 20.0))
-                                .color(palette.accent_text),
-                        ));
-                        if artist.clicked() {
-                            open_artist = library
-                                .artist_named(&album.artist)
-                                .map(|artist| artist.id.clone());
-                        }
-                        ui.add_space(2.0);
-                        let mut details = Vec::new();
-                        if let Some(year) = album.year {
-                            details.push(year.to_string());
-                        }
-                        details.push(count(album.track_count, "track", "tracks"));
-                        if album.duration_ms > 0 {
-                            details.push(format_total(album.duration_ms));
-                        }
-                        ui.label(
-                            RichText::new(details.join(" · "))
-                                .size(13.0)
-                                .color(palette.weak_text),
-                        );
-                        ui.add_space(18.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 12.0;
-                            if widgets::pill_button(
-                                ui,
-                                Some(Icon::Play),
-                                "Play",
-                                "Play album",
-                                true,
-                            )
-                            .clicked()
-                            {
-                                play = true;
-                            }
-                            if widgets::pill_button(
-                                ui,
-                                Some(Icon::Shuffle),
-                                "Shuffle",
-                                "Shuffle album",
-                                false,
-                            )
-                            .clicked()
-                            {
-                                shuffle = true;
-                            }
-                        });
-                    });
-                });
-                ui.add_space(28.0);
+                header = self.album_header(ui, album);
+                ui.add_space(30.0);
+                // A hairline above the first row; each row draws the one under it.
+                let palette = widgets::palette(ui);
+                let width = ui.available_width();
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let (line, _) = ui.allocate_exact_size(vec2(width, 1.0), Sense::hover());
+                ui.painter().hline(
+                    line.x_range(),
+                    line.center().y,
+                    Stroke::new(1.0, palette.separator),
+                );
                 for (index, track) in album.tracks.iter().enumerate() {
-                    let width = ui.available_width();
-                    let (rect, _) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::hover());
+                    let (rect, _) =
+                        ui.allocate_exact_size(vec2(width, ALBUM_ROW_HEIGHT), Sense::hover());
                     self.track_row(
                         ui,
                         rect,
@@ -1034,15 +959,167 @@ impl PlayerApp {
                 }
                 ui.add_space(BOTTOM_ROOM);
             });
-        if play {
+        if header.play {
             self.play_from(&list, 0);
         }
-        if shuffle {
+        if header.shuffle {
             self.play_shuffled(&list);
         }
-        if let Some(artist) = open_artist {
-            self.open(Page::Artist(artist));
+        if header.artist {
+            let artist = library
+                .artist_named(&album.artist)
+                .map(|artist| artist.id.clone());
+            if let Some(artist) = artist {
+                self.open(Page::Artist(artist));
+            }
         }
+    }
+
+    /// The header of an album page: the cover, and beside it (under it in a narrow window) the
+    /// title, the artist, the genre and year, the number of tracks and the length, and the
+    /// Play and Shuffle buttons, centred on the cover.
+    fn album_header(&mut self, ui: &mut Ui, album: &Album) -> HeaderAction {
+        let palette = widgets::palette(ui);
+        let width = ui.available_width();
+        let header = layout::album_header(width);
+        let text_width = header.text_width;
+        let painter = ui.painter().clone();
+
+        let title = wrapped(
+            &painter,
+            &album.name,
+            font(Weight::Display, header.title),
+            palette.text,
+            text_width,
+            3,
+            -0.5,
+        );
+        let artist = wrapped(
+            &painter,
+            &album.artist,
+            font(Weight::Regular, header.title),
+            palette.accent_text,
+            text_width,
+            2,
+            -0.3,
+        );
+        let genre = genre_and_year(album).map(|text| {
+            let galley = widgets::one_line(
+                &painter,
+                &text,
+                font(Weight::Bold, 13.0),
+                palette.text,
+                text_width,
+            );
+            (text, galley)
+        });
+        let mut details = vec![count(album.track_count, "track", "tracks")];
+        if album.duration_ms > 0 {
+            details.push(format_total(album.duration_ms));
+        }
+        let details = details.join(" · ");
+        let details_galley = widgets::one_line(
+            &painter,
+            &details,
+            font(Weight::Regular, 13.0),
+            palette.weak_text,
+            text_width,
+        );
+        let buttons_height = 40.0;
+        let text_height = title.size().y
+            + 2.0
+            + artist.size().y
+            + 14.0
+            + genre
+                .as_ref()
+                .map_or(0.0, |(_, galley)| galley.size().y + 4.0)
+            + details_galley.size().y
+            + 22.0
+            + buttons_height;
+        let (height, cover_top, text_top, text_left) = if header.stacked {
+            (
+                header.cover + 26.0 + text_height,
+                0.0,
+                header.cover + 26.0,
+                0.0,
+            )
+        } else {
+            let height = header.cover.max(text_height);
+            (
+                height,
+                (height - header.cover) / 2.0,
+                (height - text_height) / 2.0,
+                header.cover + layout::ALBUM_HEADER_GAP,
+            )
+        };
+        let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        let cover_rect =
+            Rect::from_min_size(rect.min + vec2(0.0, cover_top), Vec2::splat(header.cover));
+        let cover = self.covers.get(&album.id, || album_cover_request(album));
+        widgets::paint_cover(ui, cover_rect, cover, CARD_RADIUS);
+
+        let left = rect.left() + text_left;
+        let mut y = rect.top() + text_top;
+        let id = Id::unique(("album-header", &album.id));
+        let title_rect = Rect::from_min_size(pos2(left, y), title.size());
+        text_node(ui, title_rect, id.with("title"), &album.name);
+        painter.galley(title_rect.min, title, palette.text);
+        y = title_rect.bottom() + 2.0;
+
+        // The artist opens the artist's page.
+        let artist_rect = Rect::from_min_size(pos2(left, y), artist.size());
+        let link = ui.interact(artist_rect, id.with("artist"), Sense::click());
+        link.widget_info(|| WidgetInfo::labeled(Role::Link, true, &album.artist));
+        let link = link.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if link.hovered() {
+            for row in &artist.rows {
+                let row_rect = row.rect().translate(artist_rect.min.to_vec2());
+                painter.hline(
+                    row_rect.x_range(),
+                    row_rect.bottom() - 2.0,
+                    Stroke::new(1.5, palette.accent_text),
+                );
+            }
+        }
+        painter.galley(artist_rect.min, artist, palette.accent_text);
+        y = artist_rect.bottom() + 14.0;
+
+        if let Some((text, galley)) = genre {
+            let genre_rect = Rect::from_min_size(pos2(left, y), galley.size());
+            text_node(ui, genre_rect, id.with("genre"), &text);
+            painter.galley(genre_rect.min, galley, palette.text);
+            y = genre_rect.bottom() + 4.0;
+        }
+        let details_rect = Rect::from_min_size(pos2(left, y), details_galley.size());
+        text_node(ui, details_rect, id.with("details"), &details);
+        painter.galley(details_rect.min, details_galley, palette.weak_text);
+        y = details_rect.bottom() + 22.0;
+
+        let mut action = HeaderAction {
+            artist: link.clicked(),
+            ..HeaderAction::default()
+        };
+        let buttons = Rect::from_min_size(pos2(left, y), vec2(text_width, buttons_height));
+        ui.scope_builder(
+            UiBuilder::new()
+                .max_rect(buttons)
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                action.play =
+                    widgets::pill_button(ui, Some(Icon::Play), "Play", "Play album", true)
+                        .clicked();
+                action.shuffle = widgets::pill_button(
+                    ui,
+                    Some(Icon::Shuffle),
+                    "Shuffle",
+                    "Shuffle album",
+                    false,
+                )
+                .clicked();
+            },
+        );
+        action
     }
 
     // ----- Tracks -----
@@ -1129,34 +1206,42 @@ impl PlayerApp {
 
         // Hairlines start where the text starts (after the number or the cover).
         let cover_rect = Rect::from_min_size(
-            pos2(rect.left() + 6.0, rect.center().y - 20.0),
-            Vec2::splat(40.0),
+            pos2(rect.left() + 4.0, rect.center().y - 22.0),
+            Vec2::splat(44.0),
         );
+        // In an album, from the number column to the right end, as the one above the list.
         let (hairline_inset, hairline) = match kind {
-            RowKind::Album => (52.0, true),
+            RowKind::Album => (0.0, true),
             RowKind::Table | RowKind::Simple => (14.0, true),
             RowKind::Compact { hairline } => (cover_rect.right() + 12.0 - rect.left(), hairline),
         };
         if hairline && !hovered && !selected && !menu_open {
-            widgets::row_hairline(painter, rect, hairline_inset, &palette);
+            if kind == RowKind::Album {
+                painter.hline(
+                    rect.x_range(),
+                    rect.bottom() - 0.5,
+                    Stroke::new(1.0, palette.separator),
+                );
+            } else {
+                widgets::row_hairline(painter, rect, hairline_inset, &palette);
+            }
         }
 
-        if hovered || selected || menu_open {
-            if more.hovered() || menu_open {
-                painter.circle_filled(more_rect.center(), 14.0, palette.hover);
-            }
-            let colour = if more.hovered() {
-                palette.text
-            } else {
-                palette.weak_text
-            };
-            widgets::paint_icon(
-                painter,
-                Rect::from_center_size(more_rect.center(), Vec2::splat(18.0)),
-                Icon::More,
-                colour,
-            );
+        // The "more" button is always shown; brighter under the pointer or on its row.
+        if more.hovered() || menu_open {
+            painter.circle_filled(more_rect.center(), 14.0, palette.hover);
         }
+        let colour = if more.hovered() || hovered || selected || menu_open {
+            palette.text
+        } else {
+            palette.weak_text
+        };
+        widgets::paint_icon(
+            painter,
+            Rect::from_center_size(more_rect.center(), Vec2::splat(18.0)),
+            Icon::More,
+            colour,
+        );
 
         let body = font(Weight::Regular, 14.5);
         let small = font(Weight::Regular, 13.0);
@@ -1182,7 +1267,7 @@ impl PlayerApp {
         match kind {
             RowKind::Album => {
                 let number_rect = Rect::from_center_size(
-                    pos2(rect.left() + 24.0, rect.center().y),
+                    pos2(rect.left() + NUMBER_COLUMN / 2.0, rect.center().y),
                     Vec2::splat(14.0),
                 );
                 if current {
@@ -1205,14 +1290,14 @@ impl PlayerApp {
                         palette.weak_text,
                     );
                 }
-                let left = rect.left() + 52.0;
+                let left = rect.left() + NUMBER_COLUMN;
                 let artist = track
                     .artist
                     .as_deref()
                     .filter(|artist| Some(*artist) != album_artist);
                 match artist {
                     Some(artist) => {
-                        let y = rect.top() + 5.0;
+                        let y = rect.top() + 7.0;
                         let h = widgets::paint_line(
                             painter,
                             pos2(left, y),
@@ -1295,7 +1380,7 @@ impl PlayerApp {
                 let painter = ui.painter();
                 let left = cover_rect.right() + 12.0;
                 let width = (rect.right() - MORE_WIDTH - left).max(20.0);
-                let y = rect.top() + 10.0;
+                let y = rect.center().y - 18.0;
                 let h = widgets::paint_line(
                     painter,
                     pos2(left, y),
@@ -1322,14 +1407,8 @@ impl PlayerApp {
             TrackAction::Play => self.play_from(list, index),
             TrackAction::PlayNext => self.play_next(track.clone()),
             TrackAction::AddToQueue => self.add_to_queue(track.clone()),
-            TrackAction::GoToAlbum(id) => {
-                self.search.clear();
-                self.open(Page::Album(id));
-            }
-            TrackAction::GoToArtist(id) => {
-                self.search.clear();
-                self.open(Page::Artist(id));
-            }
+            TrackAction::GoToAlbum(id) => self.open(Page::Album(id)),
+            TrackAction::GoToArtist(id) => self.open(Page::Artist(id)),
         }
     }
 
@@ -1443,26 +1522,21 @@ impl PlayerApp {
         }
         let mut open = None;
         ScrollArea::vertical()
-            .id_salt("artists-list")
+            .id_salt("artists-grid")
             .auto_shrink([false, false])
             .show_viewport(ui, |ui, viewport| {
-                ui.set_height(TALL_ROW_HEIGHT * artists.len() as f32 + BOTTOM_ROOM);
-                let origin = ui.max_rect().min;
-                let width = ui.available_width();
-                for index in visible_rows(
-                    viewport.min.y,
-                    viewport.max.y,
-                    TALL_ROW_HEIGHT,
-                    artists.len(),
-                ) {
+                let grid = Grid::new(ui.available_width(), artists.len());
+                ui.set_height(grid.height() + 8.0 + BOTTOM_ROOM);
+                let origin = ui.max_rect().min + vec2(0.0, 8.0);
+                let rows = grid.visible_rows(viewport.min.y, viewport.max.y);
+                let first = rows.start * grid.columns;
+                let last = (rows.end * grid.columns).min(artists.len());
+                for index in first..last {
                     let Some(artist) = artists.get(index) else {
                         continue;
                     };
-                    let rect = Rect::from_min_size(
-                        origin + vec2(0.0, index as f32 * TALL_ROW_HEIGHT),
-                        vec2(width, TALL_ROW_HEIGHT),
-                    );
-                    if self.artist_row(ui, rect, library, artist).clicked() {
+                    let rect = grid.card_rect(origin, index);
+                    if self.artist_card(ui, rect, library, artist).clicked() {
                         open = Some(artist.id.clone());
                     }
                 }
@@ -1470,6 +1544,49 @@ impl PlayerApp {
         if let Some(id) = open {
             self.open(Page::Artist(id));
         }
+    }
+
+    /// A cell of the artists grid: the round picture, the name and the numbers centred under
+    /// it.
+    fn artist_card(
+        &mut self,
+        ui: &Ui,
+        rect: Rect,
+        library: &LibraryView,
+        artist: &Artist,
+    ) -> Response {
+        let response = ui.interact(
+            rect,
+            Id::unique(("artist-card", &artist.id)),
+            Sense::click(),
+        );
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &artist.name));
+        if ui.is_rect_visible(rect) {
+            let picture = Rect::from_min_size(rect.min, Vec2::splat(rect.width()));
+            self.paint_artist_picture(
+                ui,
+                picture,
+                &artist.name,
+                library.artist_picture(&artist.id),
+            );
+            if response.hovered() {
+                ui.painter().circle_filled(
+                    picture.center(),
+                    picture.width() / 2.0,
+                    Color32::from_black_alpha(40),
+                );
+            }
+            let tracks = artist
+                .track_count
+                .max(artist.albums.iter().map(|album| album.track_count).sum());
+            let detail = format!(
+                "{} · {}",
+                count(artist.album_count, "album", "albums"),
+                count(tracks, "track", "tracks")
+            );
+            paint_centred_name(ui, picture, &artist.name, Some(&detail));
+        }
+        response
     }
 
     fn artist_row(
@@ -1619,13 +1736,26 @@ impl PlayerApp {
 
     // ----- Search -----
 
+    /// The search page: a large field, and under it what it finds as you type.
     fn search_page(&mut self, ui: &mut Ui, library: &Arc<LibraryView>) {
         let palette = widgets::palette(ui);
+        ui.add_space(2.0);
+        self.search_field(ui);
+        ui.add_space(26.0);
         let Some(result) = self.search_result() else {
+            ui.label(
+                RichText::new("Type the name of an artist, an album or a track.")
+                    .size(15.0)
+                    .color(palette.weak_text),
+            );
             return;
         };
         if result.tracks.is_empty() && result.albums.is_empty() && result.artists.is_empty() {
-            empty_message(ui, &format!("Nothing matches “{}”.", self.search.trim()));
+            ui.label(
+                RichText::new(format!("Nothing matches “{}”.", self.search.trim()))
+                    .size(15.0)
+                    .color(palette.weak_text),
+            );
             return;
         }
         let mut open = None;
@@ -1692,6 +1822,90 @@ impl PlayerApp {
             });
         if let Some(page) = open {
             self.open(page);
+        }
+    }
+
+    /// The search page's field: large and fully rounded, with a magnifier, and a cross that
+    /// empties it once it has text. It takes the keyboard focus when the page opens.
+    fn search_field(&mut self, ui: &mut Ui) {
+        let palette = widgets::palette(ui);
+        // On the light page the field is the light grey of the panels, on the dark one a
+        // raised grey.
+        let fill = if ui.visuals().dark_mode {
+            palette.raised
+        } else {
+            palette.surface
+        };
+        let width = ui.available_width().min(SEARCH_FIELD_MAX);
+        let (rect, _) = ui.allocate_exact_size(vec2(width, SEARCH_FIELD_HEIGHT), Sense::hover());
+        let radius = CornerRadius::same((SEARCH_FIELD_HEIGHT / 2.0) as u8);
+        let painter = ui.painter();
+        painter.rect_filled(rect, radius, fill);
+        let icon =
+            Rect::from_center_size(pos2(rect.left() + 26.0, rect.center().y), Vec2::splat(20.0));
+        widgets::paint_icon(painter, icon, Icon::Search, palette.weak_text);
+        let has_text = !self.search.is_empty();
+        let clear_room = if has_text { 44.0 } else { 16.0 };
+        let field_rect = Rect::from_min_max(
+            pos2(icon.right() + 10.0, rect.top()),
+            pos2(rect.right() - clear_room, rect.bottom()),
+        );
+        let mut clear = false;
+        ui.scope_builder(
+            UiBuilder::new()
+                .max_rect(field_rect)
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut self.search)
+                        .id(Id::new("search-field"))
+                        .hint_text("Artists, albums and tracks")
+                        .font(font(Weight::Regular, 17.0))
+                        // The text sits at the top of the space inside this margin: the top
+                        // margin centres it on the field (with a custom frame, the margin
+                        // belongs to the frame).
+                        .frame(egui::Frame::NONE.inner_margin(Margin {
+                            left: 0,
+                            right: 0,
+                            top: 13,
+                            bottom: 0,
+                        }))
+                        .desired_width(field_rect.width())
+                        .min_size(vec2(0.0, SEARCH_FIELD_HEIGHT)),
+                );
+                if self.focus_search {
+                    field.request_focus();
+                    self.focus_search = false;
+                }
+                if field.has_focus() {
+                    ui.painter().rect_stroke(
+                        rect,
+                        radius,
+                        Stroke::new(1.5, palette.accent_text.gamma_multiply(0.7)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+            },
+        );
+        if has_text {
+            let clear_rect = Rect::from_center_size(
+                pos2(rect.right() - 26.0, rect.center().y),
+                Vec2::splat(28.0),
+            );
+            ui.scope_builder(UiBuilder::new().max_rect(clear_rect), |ui| {
+                clear = widgets::icon_button(
+                    ui,
+                    Icon::Close,
+                    "Clear the search",
+                    28.0,
+                    IconLook::Plain,
+                )
+                .clicked();
+            });
+        }
+        if clear {
+            self.search.clear();
+            self.focus_search = true;
         }
     }
 
@@ -1931,15 +2145,15 @@ impl PlayerApp {
 }
 
 /// Paints the album page's background: the cover's deep colour at the top of the main area,
-/// fading to the page colour within about 320 points.
-fn paint_header_gradient(ui: &Ui, colour: Color32) {
+/// fading to the page colour within about 440 points. `margin` is the page's side margin.
+fn paint_header_gradient(ui: &Ui, colour: Color32, margin: f32) {
     let palette = widgets::palette(ui);
     let area = ui.max_rect();
     let area = Rect::from_min_max(
-        area.min - vec2(f32::from(PAGE_MARGIN), f32::from(PAGE_TOP)),
-        area.max + vec2(f32::from(PAGE_MARGIN), 0.0),
+        area.min - vec2(margin, f32::from(PAGE_TOP)),
+        area.max + vec2(margin, 0.0),
     );
-    let top = Rect::from_min_size(area.min, vec2(area.width(), 360.0));
+    let top = Rect::from_min_size(area.min, vec2(area.width(), 440.0));
     let mut mesh = egui::Mesh::default();
     let strong = if ui.visuals().dark_mode {
         colour
@@ -1953,6 +2167,15 @@ fn paint_header_gradient(ui: &Ui, colour: Color32) {
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(1, 3, 2);
     ui.painter().add(egui::Shape::mesh(mesh));
+}
+
+/// What was clicked in an album page's header.
+#[derive(Debug, Clone, Copy, Default)]
+struct HeaderAction {
+    play: bool,
+    shuffle: bool,
+    /// The artist's name, which opens their page.
+    artist: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1993,6 +2216,34 @@ fn paint_card_hover(ui: &Ui, cover: Rect, hovered: bool, play: &Response) {
     widgets::paint_icon(painter, icon, Icon::Play, Color32::WHITE);
 }
 
+/// An artist's name centred under their round `picture`, with `detail` under it in grey.
+fn paint_centred_name(ui: &Ui, picture: Rect, name: &str, detail: Option<&str>) {
+    let palette = widgets::palette(ui);
+    let painter = ui.painter();
+    let galley = widgets::one_line(
+        painter,
+        name,
+        font(Weight::Medium, 14.5),
+        palette.text,
+        picture.width(),
+    );
+    let height = galley.size().y;
+    let x = picture.center().x - galley.size().x / 2.0;
+    let top = picture.bottom() + 10.0;
+    painter.galley(pos2(x, top), galley, palette.text);
+    if let Some(detail) = detail {
+        let galley = widgets::one_line(
+            painter,
+            detail,
+            font(Weight::Regular, 13.0),
+            palette.weak_text,
+            picture.width(),
+        );
+        let x = picture.center().x - galley.size().x / 2.0;
+        painter.galley(pos2(x, top + height + 2.0), galley, palette.weak_text);
+    }
+}
+
 /// A short name of a list, for widget ids.
 fn list_tag(list: &ListId) -> String {
     match list {
@@ -2009,19 +2260,20 @@ fn list_tag(list: &ListId) -> String {
 /// fill.
 fn nav_item(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Response {
     let palette = widgets::palette(ui);
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), NAV_ROW_HEIGHT), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
     let painter = ui.painter();
     if selected {
-        painter.rect_filled(rect, CornerRadius::same(7), palette.selected);
+        painter.rect_filled(rect, CornerRadius::same(8), palette.selected);
     } else if response.hovered() {
-        painter.rect_filled(rect, CornerRadius::same(7), palette.hover);
+        painter.rect_filled(rect, CornerRadius::same(8), palette.hover);
     }
     let icon_rect =
-        Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), Vec2::splat(16.0));
+        Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), Vec2::splat(17.0));
     widgets::paint_icon(painter, icon_rect, icon, palette.accent_text);
     painter.text(
-        pos2(rect.left() + 36.0, rect.center().y),
+        pos2(rect.left() + 40.0, rect.center().y),
         Align2::LEFT_CENTER,
         label,
         font(
@@ -2030,7 +2282,7 @@ fn nav_item(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Response {
             } else {
                 Weight::Regular
             },
-            13.5,
+            14.0,
         ),
         palette.text,
     );
@@ -2048,7 +2300,7 @@ fn show_library_status(ui: &mut Ui, app: &PlayerApp, palette: &Palette) -> bool 
         if skipped > 0 {
             let text = count(skipped, "file could not be read", "files could not be read");
             let response = ui.horizontal(|ui| {
-                ui.add_space(10.0);
+                ui.add_space(12.0);
                 ui.add(egui::Label::new(small(text).underline()).sense(Sense::click()))
                     .on_hover_text("Show the files that could not be read")
             });
@@ -2069,7 +2321,7 @@ fn show_library_status(ui: &mut Ui, app: &PlayerApp, palette: &Palette) -> bool 
                 .animate(false),
         );
         ui.horizontal(|ui| {
-            ui.add_space(10.0);
+            ui.add_space(12.0);
             ui.label(small(format!(
                 "Scanning: {} of {} files",
                 group_thousands(done),
@@ -2078,13 +2330,13 @@ fn show_library_status(ui: &mut Ui, app: &PlayerApp, palette: &Palette) -> bool 
         });
     } else if app.loader.is_some() {
         ui.horizontal(|ui| {
-            ui.add_space(10.0);
+            ui.add_space(12.0);
             ui.label(small("Looking for music…".to_owned()));
         });
     } else if let Some(library) = &app.library {
         let lib = &library.loaded.library;
         ui.horizontal(|ui| {
-            ui.add_space(10.0);
+            ui.add_space(12.0);
             ui.label(small(format!(
                 "{} in {}",
                 count(lib.tracks.len(), "track", "tracks"),
@@ -2153,25 +2405,18 @@ mod tests {
     #[test]
     fn the_grid_fills_the_width_and_finds_visible_rows() {
         let grid = Grid::new(1000.0, 25);
-        assert_eq!(grid.columns, 5);
-        assert!(grid.card >= 172.0 && grid.card <= 250.0);
-        assert_eq!(grid.rows, 5);
+        assert_eq!(grid.columns, 4);
+        let filled = grid.columns as f32 * grid.card + (grid.columns as f32 - 1.0) * grid.gap;
+        assert!((filled - 1000.0).abs() < 0.01, "{grid:?}");
+        assert_eq!(grid.rows, 7);
         assert_eq!(grid.visible_rows(0.0, grid.row_height * 1.5), 0..2);
-        assert_eq!(grid.visible_rows(grid.row_height * 4.2, 1e6), 4..5);
-        assert_eq!(grid.visible_rows(1e6, 2e6), 5..5);
+        assert_eq!(grid.visible_rows(grid.row_height * 4.2, 1e6), 4..7);
+        assert_eq!(grid.visible_rows(1e6, 2e6), 7..7);
         let narrow = Grid::new(100.0, 3);
         assert_eq!(narrow.columns, 1);
         assert_eq!(narrow.rows, 3);
         assert_eq!(Grid::new(800.0, 0).rows, 0);
         assert!(Grid::new(800.0, 0).height().abs() < f32::EPSILON);
-    }
-
-    #[test]
-    fn the_tracks_shelf_has_one_to_three_columns() {
-        assert_eq!(shelf_columns(300.0), 1);
-        assert_eq!(shelf_columns(600.0), 2);
-        assert_eq!(shelf_columns(968.0), 3);
-        assert_eq!(shelf_columns(4000.0), 3);
     }
 
     #[test]
@@ -2221,5 +2466,8 @@ mod tests {
             track.genre = None;
         }
         assert_eq!(album_eyebrow(&bare), "Album");
+        assert_eq!(genre_and_year(&bare), None);
+        bare.year = Some(2001);
+        assert_eq!(genre_and_year(&bare).as_deref(), Some("2001"));
     }
 }

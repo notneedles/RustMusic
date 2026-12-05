@@ -3,6 +3,9 @@
 //! Run with `cargo test -p rustmusic --test screenshots -- --ignored`; the files go to the
 //! folder named by `SCREENSHOT_DIR`, or `target/screenshots`. Rendering needs a wgpu adapter;
 //! a software one (lavapipe) is enough.
+//!
+//! Most screens are rendered at 1280 × 800; the ones named `…-1920` at 1920 × 1080 and the
+//! ones named `…-small` at the smallest window the player allows (900 × 600).
 
 #![allow(
     clippy::unwrap_used,
@@ -23,6 +26,12 @@ use rustmusic_player::fixture;
 use rustmusic_player::settings::{AppPaths, Settings, Theme};
 use rustmusic_player::testing::FakeOutput;
 
+/// The usual size of the window, a large screen, and the smallest window (the minimum inner
+/// size set in `native_options`).
+const NORMAL: egui::Vec2 = egui::vec2(1280.0, 800.0);
+const LARGE: egui::Vec2 = egui::vec2(1920.0, 1080.0);
+const SMALL: egui::Vec2 = egui::vec2(900.0, 600.0);
+
 fn output_folder() -> PathBuf {
     std::env::var_os("SCREENSHOT_DIR").map_or_else(
         || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/screenshots"),
@@ -42,7 +51,7 @@ fn make_harness(
         Theme::Light => egui::Theme::Light,
     };
     Harness::builder()
-        .with_size(egui::vec2(1280.0, 800.0))
+        .with_size(NORMAL)
         .with_pixels_per_point(1.0)
         .with_theme(egui_theme)
         .with_max_steps(200)
@@ -80,8 +89,8 @@ fn settle(harness: &mut Harness<'_, PlayerApp>, condition: impl Fn(&PlayerApp) -
         harness.step();
         std::thread::sleep(Duration::from_millis(10));
     }
-    // Hovering nothing: move the pointer out of the window.
-    harness.hover_at(egui::pos2(1279.0, 400.0));
+    // Hovering nothing: the pointer on the thin edge left of the sidebar, at any size.
+    harness.hover_at(egui::pos2(3.0, 300.0));
     harness.run_ok();
     harness.step();
 }
@@ -106,6 +115,12 @@ fn write_settings(paths: &AppPaths, folder: Option<&Path>, theme: Theme) {
     }
     .save(paths.settings_file.as_ref().unwrap())
     .unwrap();
+}
+
+/// Changes the size of the window.
+fn resize(harness: &mut Harness<'_, PlayerApp>, size: egui::Vec2) {
+    harness.set_size(size);
+    harness.run_ok();
 }
 
 fn click(harness: &mut Harness<'_, PlayerApp>, label: &str) {
@@ -179,21 +194,37 @@ fn screenshots() {
     harness.key_press(egui::Key::Escape);
     harness.run_ok();
 
-    harness.get_by_role(Role::TextInput).click();
-    harness.run_ok();
+    // The search page, empty (its field focused), then with results.
+    click(&mut harness, "Search");
+    settle(&mut harness, |app| app.page() == &Page::Search);
+    save(&mut harness, "08-search-empty");
     harness.get_by_role(Role::TextInput).type_text("night");
     settle(&mut harness, |app| app.search_text() == "night");
-    save(&mut harness, "08-search");
+    save(&mut harness, "08b-search");
 
-    // Playing, with the queue open.
-    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    harness.key_press(egui::Key::Backspace);
-    harness.run_ok();
+    // A large screen.
+    resize(&mut harness, LARGE);
+    click(&mut harness, "Home");
+    settle(&mut harness, |app| app.page() == &Page::Home);
+    save(&mut harness, "20-home-1920");
+    click(&mut harness, "Albums");
+    settle(&mut harness, |app| app.page() == &Page::Albums);
+    save(&mut harness, "22-albums-1920");
+    click(&mut harness, "Search");
+    settle(&mut harness, |app| app.page() == &Page::Search);
+    save(&mut harness, "23-search-1920");
     click(&mut harness, "Albums");
     click(&mut harness, "Golden Hour");
     click(&mut harness, "Play album");
     log.lock().unwrap().position = Duration::from_secs(74);
+    settle(&mut harness, |app| app.playback().current().is_some());
+    save(&mut harness, "21-album-1920");
     click(&mut harness, "Show the queue");
+    settle(&mut harness, |_| true);
+    save(&mut harness, "24-album-queue-1920");
+
+    // Playing, with the queue open, at the usual size.
+    resize(&mut harness, NORMAL);
     settle(&mut harness, |app| app.playback().current().is_some());
     save(&mut harness, "09-queue-playing");
 
@@ -201,6 +232,19 @@ fn screenshots() {
     click(&mut harness, "Settings");
     settle(&mut harness, |app| app.page() == &Page::Settings);
     save(&mut harness, "10-settings");
+
+    // The smallest window, with the queue closed and open.
+    resize(&mut harness, SMALL);
+    click(&mut harness, "Home");
+    settle(&mut harness, |app| app.page() == &Page::Home);
+    save(&mut harness, "30-home-small");
+    click(&mut harness, "Albums");
+    click(&mut harness, "Northern Lights");
+    settle(&mut harness, |app| matches!(app.page(), Page::Album(_)));
+    save(&mut harness, "31-album-small");
+    click(&mut harness, "Show the queue");
+    settle(&mut harness, |_| true);
+    save(&mut harness, "32-album-queue-small");
     drop(harness);
 
     // The light theme, while playing.

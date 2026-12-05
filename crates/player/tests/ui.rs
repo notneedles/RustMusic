@@ -243,7 +243,9 @@ fn albums_show_as_cards_and_open_an_album_page() {
     for title in ["Polar Night", "Glass Harbour", "Afterglow"] {
         button(&harness, title);
     }
-    harness.get_by_label("2019 · 5 tracks · 0 min");
+    harness.get_by_label("Ambient · 2019");
+    harness.get_by_label("5 tracks · 0 min");
+    harness.get_by_role_and_label(Role::Link, "Aurora Fields");
     button(&harness, "Back").click();
     harness.run_ok();
     assert_eq!(harness.state().page(), &Page::Albums);
@@ -316,15 +318,50 @@ fn playing_a_track_updates_the_player_and_the_queue() {
     assert_eq!(settings.repeat, rustmusic_player::queue::RepeatMode::One);
 }
 
+/// Opens the search page from the sidebar and types `text` in its field.
+fn search_for(harness: &mut Harness<'_, PlayerApp>, text: &str) {
+    if harness.state().page() != &Page::Search {
+        open_page(harness, "Search");
+        harness.step();
+    }
+    let field = harness.get_by_role(Role::TextInput);
+    field.click();
+    harness.run_ok();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.get_by_role(Role::TextInput).type_text(text);
+    harness.run_ok();
+}
+
+#[test]
+fn the_search_row_opens_the_search_page_with_its_field_focused() {
+    let (_fixture, mut harness, _log) = loaded();
+    // No field in the sidebar any more.
+    assert!(harness.query_by_role(Role::TextInput).is_none());
+    open_page(&mut harness, "Search");
+    harness.step();
+    assert_eq!(harness.state().page(), &Page::Search);
+    harness.get_by_role_and_label(Role::Label, "Search");
+    assert!(harness.get_by_role(Role::TextInput).is_focused());
+    harness.get_by_label("Type the name of an artist, an album or a track.");
+    // Typing shows results at once, without pressing Enter.
+    harness.get_by_role(Role::TextInput).type_text("harbour");
+    harness.run_ok();
+    harness.get_by_label("Tracks (1)");
+    button(&harness, "Glass Harbour");
+    button(&harness, "More options for Glass Harbour");
+    // The cross empties the field and gives the hint back.
+    button(&harness, "Clear the search").click();
+    harness.run_ok();
+    assert_eq!(harness.state().search_text(), "");
+    harness.get_by_label("Type the name of an artist, an album or a track.");
+}
+
 #[test]
 fn search_narrows_the_lists() {
     let (_fixture, mut harness, _log) = loaded();
-    harness.get_by_role(Role::TextInput).click();
-    harness.run_ok();
-    harness.get_by_role(Role::TextInput).type_text("aurora");
-    harness.run_ok();
+    search_for(&mut harness, "aurora");
     assert_eq!(harness.state().search_text(), "aurora");
-    harness.get_by_label("Search");
+    harness.get_by_role_and_label(Role::Label, "Search");
     harness.get_by_label("Artists (1)");
     harness.get_by_label("Albums (1)");
     harness.get_by_label("Tracks (6)");
@@ -336,11 +373,17 @@ fn search_narrows_the_lists() {
             .is_none()
     );
 
-    // Non-Latin names are found too.
-    harness.get_by_role(Role::TextInput).click();
-    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
-    harness.get_by_role(Role::TextInput).type_text("ветер");
+    // An album found opens its page; Back returns to the results.
+    button(&harness, "Northern Lights").click();
     harness.run_ok();
+    assert!(matches!(harness.state().page(), Page::Album(_)));
+    button(&harness, "Back").click();
+    harness.run_ok();
+    assert_eq!(harness.state().page(), &Page::Search);
+    harness.get_by_label("Albums (1)");
+
+    // Non-Latin names are found too.
+    search_for(&mut harness, "ветер");
     button(&harness, "Сибирский ветер");
     assert!(
         harness
@@ -349,20 +392,62 @@ fn search_narrows_the_lists() {
     );
 
     // Nothing found.
-    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
-    harness.get_by_role(Role::TextInput).type_text("zzzz");
-    harness.run_ok();
+    search_for(&mut harness, "zzzz");
     harness.get_by_label("Nothing matches “zzzz”.");
 }
 
 #[test]
-fn ctrl_f_focuses_the_search_box() {
+fn ctrl_f_opens_the_search_page_and_focuses_the_field() {
     let (_fixture, mut harness, _log) = loaded();
-    assert!(!harness.get_by_role(Role::TextInput).is_focused());
+    open_page(&mut harness, "Albums");
     harness.key_press_modifiers(Modifiers::COMMAND, Key::F);
     harness.run_ok();
     harness.step();
+    assert_eq!(harness.state().page(), &Page::Search);
     assert!(harness.get_by_role(Role::TextInput).is_focused());
+    // Escape leaves the field first, then goes back to the page Ctrl+F was pressed on.
+    harness.key_press(Key::Escape);
+    harness.run_ok();
+    assert_eq!(harness.state().page(), &Page::Search);
+    assert!(!harness.get_by_role(Role::TextInput).is_focused());
+    harness.key_press(Key::Escape);
+    harness.run_ok();
+    assert_eq!(harness.state().page(), &Page::Albums);
+}
+
+#[test]
+fn every_track_row_has_its_more_button_without_hovering() {
+    let (_fixture, mut harness, _log) = loaded();
+    // Move the pointer out of the window: nothing is hovered.
+    harness.hover_at(egui::pos2(1279.0, 400.0));
+    harness.run_ok();
+    // Home: the tracks shelf.
+    for title in ["Neon Rain", "Slow Dance", "Taxi Lights"] {
+        button(&harness, &format!("More options for {title}"));
+    }
+    // An album page.
+    open_page(&mut harness, "Albums");
+    button(&harness, "Northern Lights").click();
+    harness.run_ok();
+    harness.hover_at(egui::pos2(1279.0, 400.0));
+    harness.run_ok();
+    for title in [
+        "Polar Night",
+        "Glass Harbour",
+        "Snowfield",
+        "Lanterns",
+        "Afterglow",
+    ] {
+        button(&harness, &format!("More options for {title}"));
+    }
+    // The tracks table.
+    open_page(&mut harness, "Tracks");
+    button(&harness, "More options for Voice Memo");
+    // An artist page (tracks without an album).
+    open_page(&mut harness, "Artists");
+    button(&harness, "Aurora Fields").click();
+    harness.run_ok();
+    button(&harness, "More options for Demo Take 3");
 }
 
 #[test]
@@ -768,12 +853,7 @@ fn a_new_file_shows_up_without_pressing_rescan() {
     assert!(calls(&log).is_empty(), "playback was not interrupted");
 
     // The new track is found like any other.
-    harness.get_by_role(Role::TextInput).click();
-    harness.run_ok();
-    harness
-        .get_by_role(Role::TextInput)
-        .type_text("Fresh Paint");
-    harness.run_ok();
+    search_for(&mut harness, "Fresh Paint");
     button(&harness, "Fresh Paint");
 }
 

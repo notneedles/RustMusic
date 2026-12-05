@@ -23,6 +23,7 @@ pub mod covers;
 pub mod fixture;
 pub mod folder_picker;
 pub mod formats;
+pub mod layout;
 pub mod library_cache;
 pub mod loader;
 pub mod media;
