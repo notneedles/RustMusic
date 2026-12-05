@@ -142,6 +142,16 @@ fn screenshots() {
     });
     save(&mut harness, "02-home");
 
+    // The rest of the home page: the tracks and artists shelves.
+    for _ in 0..6 {
+        harness
+            .get_by_role_and_label(Role::Button, "Show all artists")
+            .scroll_down();
+        harness.run_ok();
+    }
+    settle(&mut harness, |_| true);
+    save(&mut harness, "02b-home-artists");
+
     click(&mut harness, "Recently Added");
     settle(&mut harness, |app| app.page() == &Page::RecentlyAdded);
     save(&mut harness, "03-recently-added");
