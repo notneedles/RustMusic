@@ -83,7 +83,8 @@ impl Hidden {
     fn logic_pass(&mut self) {
         let mut frame = eframe::Frame::_new_kittest();
         let app = &mut self.app;
-        self.ctx.run_logic(&egui::RawInput::default(), |ctx| {
+        // What the pass asks of the window (repaints, viewport commands) is not needed here.
+        let _output = self.ctx.run_logic(&egui::RawInput::default(), |ctx| {
             eframe::App::logic(app, ctx, &mut frame);
         });
     }
