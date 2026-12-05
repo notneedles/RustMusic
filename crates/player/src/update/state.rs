@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::{Config, Outcome, Progress, RestartPlan, Version, check_and_install};
+use super::{CannotInstall, Config, Outcome, Progress, RestartPlan, Version, check_and_install};
 use crate::audio::Repaint;
 
 /// How long after the start the automatic check runs.
@@ -58,9 +58,22 @@ pub struct Updates {
     allowed: bool,
     /// When the automatic check is due, until it has run (once per run).
     automatic_at: Option<Instant>,
-    notice_hidden: bool,
+    /// "Later" was pressed on the notice of an installed version.
+    installed_notice_hidden: bool,
+    /// "Later" was pressed on the notice of a version that was not installed.
+    available_notice_hidden: bool,
     restart: RestartSlot,
     restart_requested: bool,
+}
+
+/// The notice about updates, over the page just above the floating player.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateNotice {
+    /// A newer program is in place: the text, with Restart now and Later.
+    Restart(String),
+    /// A new version exists but was not installed: the text, with Open the releases page and
+    /// Later.
+    Available(String),
 }
 
 impl Updates {
@@ -74,7 +87,8 @@ impl Updates {
             events,
             allowed,
             automatic_at: allowed.then(|| now + AUTOMATIC_CHECK_DELAY),
-            notice_hidden: false,
+            installed_notice_hidden: false,
+            available_notice_hidden: false,
             restart: RestartSlot::default(),
             restart_requested: false,
         }
@@ -102,20 +116,61 @@ impl Updates {
         }
     }
 
-    /// Whether Check now may be pressed: nothing running, and nothing installed yet (the
-    /// running program was moved aside; a second update waits for the restart).
+    /// Whether a newer program is in place and waits for a restart: installed in this run, or
+    /// found already in place of this one.
+    pub fn restart_pending(&self) -> bool {
+        matches!(
+            self.status,
+            UpdateStatus::Done(Outcome::Installed { .. } | Outcome::Replaced { .. })
+        )
+    }
+
+    /// Whether Check now may be pressed: nothing running, and nothing waiting for a restart
+    /// (the running program was moved aside; a second update waits for the restart).
     pub fn can_check(&self) -> bool {
-        !self.is_working() && self.installed().is_none()
+        !self.is_working() && !self.restart_pending()
     }
 
-    /// Whether the notice "installed" is shown.
+    /// The notice to show, if any (one at a time, until "Later").
+    pub fn notice(&self) -> Option<UpdateNotice> {
+        let UpdateStatus::Done(outcome) = &self.status else {
+            return None;
+        };
+        match outcome {
+            Outcome::Installed { version, .. } if !self.installed_notice_hidden => Some(
+                UpdateNotice::Restart(format!("RustMusic {version} is installed.")),
+            ),
+            Outcome::Replaced { .. } if !self.installed_notice_hidden => Some(
+                UpdateNotice::Restart("A newer RustMusic is already installed.".to_owned()),
+            ),
+            Outcome::Available {
+                version,
+                reason:
+                    CannotInstall::NotWritable | CannotInstall::Translocated | CannotInstall::OtherBuild,
+            }
+            | Outcome::Failed { version, .. }
+                if !self.available_notice_hidden =>
+            {
+                Some(UpdateNotice::Available(format!(
+                    "RustMusic {version} is available."
+                )))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a notice is shown.
     pub fn notice_visible(&self) -> bool {
-        self.installed().is_some() && !self.notice_hidden
+        self.notice().is_some()
     }
 
-    /// "Later": the notice is hidden for this run.
+    /// "Later": the notice shown is hidden for this run.
     pub fn hide_notice(&mut self) {
-        self.notice_hidden = true;
+        match self.notice() {
+            Some(UpdateNotice::Restart(_)) => self.installed_notice_hidden = true,
+            Some(UpdateNotice::Available(_)) => self.available_notice_hidden = true,
+            None => {}
+        }
     }
 
     /// Takes the events of the background check and starts the automatic check when it is
@@ -185,7 +240,9 @@ impl Updates {
     /// "Restart now": remembers how to start the new program. Returns whether there is one
     /// (then the caller closes the window).
     pub fn request_restart(&mut self) -> bool {
-        let UpdateStatus::Done(Outcome::Installed { restart, .. }) = &self.status else {
+        let UpdateStatus::Done(Outcome::Installed { restart, .. } | Outcome::Replaced { restart }) =
+            &self.status
+        else {
             return false;
         };
         *self.restart.lock().unwrap_or_else(PoisonError::into_inner) = Some(restart.clone());
@@ -304,5 +361,134 @@ mod tests {
                 .map(|plan| plan.program.clone()),
             Some(PathBuf::from("/a/rustmusic"))
         );
+    }
+
+    #[test]
+    fn a_version_that_was_not_installed_has_its_own_notice() {
+        let start = Instant::now();
+        let v = Version::new(9, 9, 9);
+        let shown = |outcome: Outcome| {
+            let mut updates = Updates::new(false, start);
+            updates
+                .sender()
+                .send(UpdateEvent::Finished(outcome))
+                .unwrap();
+            updates.tick(start, true, &no_repaint());
+            updates.notice()
+        };
+        let available = Some(UpdateNotice::Available(
+            "RustMusic 9.9.9 is available.".to_owned(),
+        ));
+        for reason in [
+            CannotInstall::NotWritable,
+            CannotInstall::Translocated,
+            CannotInstall::OtherBuild,
+        ] {
+            assert_eq!(
+                shown(Outcome::Available {
+                    version: v,
+                    reason: reason.clone()
+                }),
+                available,
+                "{reason:?}"
+            );
+        }
+        assert_eq!(
+            shown(Outcome::Failed {
+                version: v,
+                error: "bad sum".to_owned()
+            }),
+            available
+        );
+        for reason in [CannotInstall::Busy, CannotInstall::NoArchive] {
+            assert_eq!(
+                shown(Outcome::Available {
+                    version: v,
+                    reason: reason.clone()
+                }),
+                None,
+                "{reason:?}"
+            );
+        }
+        assert_eq!(
+            shown(Outcome::CouldNotCheck {
+                error: "offline".to_owned()
+            }),
+            None
+        );
+        assert_eq!(
+            shown(Outcome::UpToDate {
+                current: v,
+                latest: None
+            }),
+            None
+        );
+        assert_eq!(
+            shown(installed()),
+            Some(UpdateNotice::Restart(
+                "RustMusic 9.9.9 is installed.".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn later_hides_the_available_notice_for_this_run() {
+        let start = Instant::now();
+        let mut updates = Updates::new(false, start);
+        let failed = Outcome::Failed {
+            version: Version::new(9, 9, 9),
+            error: "bad sum".to_owned(),
+        };
+        updates
+            .sender()
+            .send(UpdateEvent::Finished(failed.clone()))
+            .unwrap();
+        updates.tick(start, true, &no_repaint());
+        assert!(updates.notice_visible());
+        assert!(updates.can_check());
+        assert!(!updates.request_restart());
+        updates.hide_notice();
+        assert!(!updates.notice_visible());
+        // Asked again: still hidden in this run; an install shows its own notice.
+        updates
+            .sender()
+            .send(UpdateEvent::Finished(failed))
+            .unwrap();
+        updates.tick(start, true, &no_repaint());
+        assert!(!updates.notice_visible());
+        updates
+            .sender()
+            .send(UpdateEvent::Finished(installed()))
+            .unwrap();
+        updates.tick(start, true, &no_repaint());
+        assert!(matches!(updates.notice(), Some(UpdateNotice::Restart(_))));
+    }
+
+    #[test]
+    fn a_replaced_program_behaves_like_an_install() {
+        let start = Instant::now();
+        let slot = RestartSlot::default();
+        let mut updates = Updates::new(false, start);
+        updates.set_restart_slot(Arc::clone(&slot));
+        updates
+            .sender()
+            .send(UpdateEvent::Finished(Outcome::Replaced {
+                restart: RestartPlan {
+                    program: PathBuf::from("/a/rustmusic"),
+                    bundle: None,
+                },
+            }))
+            .unwrap();
+        updates.tick(start, true, &no_repaint());
+        assert_eq!(
+            updates.notice(),
+            Some(UpdateNotice::Restart(
+                "A newer RustMusic is already installed.".to_owned()
+            ))
+        );
+        assert!(updates.restart_pending());
+        assert!(!updates.can_check());
+        assert!(updates.request_restart());
+        assert!(slot.lock().unwrap().is_some());
     }
 }

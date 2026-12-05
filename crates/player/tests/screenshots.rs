@@ -26,7 +26,7 @@ use rustmusic_player::fixture;
 use rustmusic_player::settings::{AppPaths, Settings, Theme};
 use rustmusic_player::testing::FakeOutput;
 use rustmusic_player::update::state::UpdateEvent;
-use rustmusic_player::update::{Outcome, RestartPlan, Version};
+use rustmusic_player::update::{CannotInstall, Outcome, RestartPlan, Version};
 
 /// The usual size of the window, a large screen, and the smallest window (the minimum inner
 /// size set in `native_options`).
@@ -261,6 +261,12 @@ fn screenshots() {
     save(&mut harness, "16-home-update-installed");
     click(&mut harness, "Later");
     settle(&mut harness, |app| !app.update_notice_visible());
+    // A new version that could not be installed (here: a folder that cannot be written).
+    send_update(&mut harness, available());
+    settle(&mut harness, |app| app.update_notice_visible());
+    save(&mut harness, "18-home-update-available");
+    click(&mut harness, "Later");
+    settle(&mut harness, |app| !app.update_notice_visible());
 
     // The smallest window, with the queue closed and open.
     resize(&mut harness, SMALL);
@@ -327,6 +333,14 @@ fn up_to_date() -> UpdateEvent {
     UpdateEvent::Finished(Outcome::UpToDate {
         current: running,
         latest: Some(running),
+    })
+}
+
+fn available() -> UpdateEvent {
+    let running = Version::running();
+    UpdateEvent::Finished(Outcome::Available {
+        version: Version::new(running.major, running.minor + 1, 0),
+        reason: CannotInstall::NotWritable,
     })
 }
 

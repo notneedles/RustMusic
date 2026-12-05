@@ -1197,6 +1197,11 @@ fn the_updates_section_shows_where_updates_are() {
     ));
     assert!(!is_disabled(&harness, "Check now"));
     assert!(harness.query_by_label("Open the releases page").is_none());
+    assert!(
+        harness
+            .query_by_label("RustMusic 5.9.0 is available.")
+            .is_none()
+    );
     assert!(harness.query_by_label("Restart now").is_none());
 
     // On by default; turning it off is remembered.
@@ -1243,7 +1248,8 @@ fn the_updates_section_shows_where_updates_are() {
     assert!(harness.state().notices().is_empty());
     assert!(!harness.state().update_notice_visible());
 
-    // A folder that cannot be written: the releases page is offered.
+    // A folder that cannot be written: the releases page is offered, in the section and in
+    // the notice.
     send_update(
         &mut harness,
         UpdateEvent::Finished(Outcome::Available {
@@ -1252,11 +1258,10 @@ fn the_updates_section_shows_where_updates_are() {
         }),
     );
     harness.get_by_label("5.9.0 is available, but RustMusic cannot write to its folder.");
-    button(&harness, "Open the releases page").scroll_to_me();
-    harness.run_ok();
-    button(&harness, "Open the releases page").click();
-    harness.run_ok();
-    assert!(!harness.state().update_notice_visible());
+    assert!(harness.state().update_notice_visible());
+    harness.get_by_label("RustMusic 5.9.0 is available.");
+    let page_buttons = harness.query_all_by_role_and_label(Role::Button, "Open the releases page");
+    assert_eq!(page_buttons.count(), 2, "in the section and in the notice");
 
     // Installed: Restart now, and no second check before the restart.
     send_update(&mut harness, installed_9_9_9());
@@ -1269,6 +1274,11 @@ fn the_updates_section_shows_where_updates_are() {
         "in the section and in the notice"
     );
     assert!(harness.query_by_label("Open the releases page").is_none());
+    assert!(
+        harness
+            .query_by_label("RustMusic 5.9.0 is available.")
+            .is_none()
+    );
 }
 
 #[test]
@@ -1296,6 +1306,82 @@ fn the_installed_notice_offers_a_restart_or_later() {
 
     let (_fixture, mut harness, _log) = loaded();
     send_update(&mut harness, installed_9_9_9());
+    button(&harness, "Restart now").click();
+    harness.run_ok();
+    assert!(harness.state().restart_requested());
+}
+
+#[test]
+fn a_version_that_was_not_installed_is_announced_once() {
+    let available = |reason| {
+        UpdateEvent::Finished(Outcome::Available {
+            version: Version::new(9, 9, 9),
+            reason,
+        })
+    };
+    let text = "RustMusic 9.9.9 is available.";
+    for (case, event, shown) in [
+        ("not writable", available(CannotInstall::NotWritable), true),
+        ("translocated", available(CannotInstall::Translocated), true),
+        ("other build", available(CannotInstall::OtherBuild), true),
+        (
+            "failed",
+            UpdateEvent::Finished(Outcome::Failed {
+                version: Version::new(9, 9, 9),
+                error: "bad sum".to_owned(),
+            }),
+            true,
+        ),
+        ("busy", available(CannotInstall::Busy), false),
+        ("no archive", available(CannotInstall::NoArchive), false),
+        (
+            "offline",
+            UpdateEvent::Finished(Outcome::CouldNotCheck {
+                error: "no connection".to_owned(),
+            }),
+            false,
+        ),
+    ] {
+        let (_fixture, mut harness, _log) = loaded();
+        send_update(&mut harness, event);
+        assert_eq!(harness.state().update_notice_visible(), shown, "{case}");
+        assert_eq!(harness.query_by_label(text).is_some(), shown, "{case}");
+        if !shown {
+            continue;
+        }
+        // Above the floating player: the playback controls stay free.
+        let notice = harness.get_by_label(text).rect();
+        let play = button(&harness, "Play").rect();
+        assert!(notice.bottom() < play.top(), "{case}: {notice:?} {play:?}");
+        assert!(harness.query_by_label("Restart now").is_none(), "{case}");
+        button(&harness, "Open the releases page").click();
+        harness.run_ok();
+        button(&harness, "Later").click();
+        harness.run_ok();
+        assert!(!harness.state().update_notice_visible(), "{case}");
+        assert!(harness.query_by_label(text).is_none(), "{case}");
+    }
+}
+
+#[test]
+fn a_program_already_replaced_offers_a_restart() {
+    let (_fixture, mut harness, _log) = loaded();
+    send_update(
+        &mut harness,
+        UpdateEvent::Finished(Outcome::Replaced {
+            restart: RestartPlan {
+                program: PathBuf::from("/nowhere/rustmusic"),
+                bundle: None,
+            },
+        }),
+    );
+    harness.get_by_label("A newer RustMusic is already installed.");
+    open_page(&mut harness, "Settings");
+    harness.get_by_label("A newer RustMusic is already installed. Restart RustMusic to use it.");
+    assert!(is_disabled(&harness, "Check now"));
+    let restart_buttons = harness.query_all_by_role_and_label(Role::Button, "Restart now");
+    assert_eq!(restart_buttons.count(), 2);
+    open_page(&mut harness, "Home");
     button(&harness, "Restart now").click();
     harness.run_ok();
     assert!(harness.state().restart_requested());

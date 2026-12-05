@@ -19,7 +19,7 @@ use crate::formats::{self, count, format_duration, format_total, group_thousands
 use crate::layout;
 use crate::settings::Theme;
 use crate::theme::{CARD_RADIUS, PANEL_INSET, Palette, Weight, font};
-use crate::update::state::UpdateStatus;
+use crate::update::state::{UpdateNotice, UpdateStatus};
 use crate::update::{Outcome, RELEASES_PAGE};
 use crate::views::{TrackColumn, track_artist};
 use crate::widgets::{self, Icon, IconLook};
@@ -2053,7 +2053,7 @@ impl PlayerApp {
                         )
                         .wrap(),
                     );
-                    let installed = self.updates.installed().is_some();
+                    let installed = self.updates.restart_pending();
                     let offer_page = matches!(
                         status,
                         UpdateStatus::Done(Outcome::Available { .. } | Outcome::Failed { .. })
@@ -2188,14 +2188,15 @@ impl PlayerApp {
     /// The notice that a new version is installed, with Restart now and Later, just above the
     /// floating player (it never covers the playback controls). Returns the height it takes.
     fn update_notice(&mut self, ctx: &egui::Context) -> f32 {
-        let Some(version) = self.updates.installed() else {
+        let Some(notice) = self.updates.notice() else {
             return 0.0;
         };
-        if !self.updates.notice_visible() {
-            return 0.0;
-        }
+        let (text, button) = match &notice {
+            UpdateNotice::Restart(text) => (text.as_str(), "Restart now"),
+            UpdateNotice::Available(text) => (text.as_str(), "Open the releases page"),
+        };
         let palette = Palette::of(self.settings.theme);
-        let mut restart = false;
+        let mut pressed = false;
         let mut later = false;
         let shown = egui::Area::new(Id::unique("update-notice"))
             .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -PILL_SPACE - 14.0))
@@ -2203,14 +2204,10 @@ impl PlayerApp {
             .show(ctx, |ui| {
                 notice_frame(&palette).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("RustMusic {version} is installed."))
-                                .size(13.5)
-                                .color(palette.text),
-                        );
+                        ui.label(RichText::new(text).size(13.5).color(palette.text));
                         ui.add_space(10.0);
-                        if widgets::accent_button(ui, "Restart now").clicked() {
-                            restart = true;
+                        if widgets::accent_button(ui, button).clicked() {
+                            pressed = true;
                         }
                         if ui.button("Later").clicked() {
                             later = true;
@@ -2218,8 +2215,13 @@ impl PlayerApp {
                     });
                 });
             });
-        if restart {
-            self.restart_now();
+        if pressed {
+            match notice {
+                UpdateNotice::Restart(_) => self.restart_now(),
+                UpdateNotice::Available(_) => {
+                    ctx.open_url(egui::OpenUrl::new_tab(RELEASES_PAGE));
+                }
+            }
         }
         if later {
             self.hide_update_notice();
