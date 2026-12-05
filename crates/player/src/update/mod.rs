@@ -14,7 +14,7 @@
 //!    the release's `SHA256SUMS.txt` (and GitHub's own digest, when given);
 //! 4. the program (or the application bundle on macOS) is unpacked into a staging folder next
 //!    to the running one, must answer `--version` with the new version, and is then renamed
-//!    into place; the old one is renamed to `.old` and removed at the next start.
+//!    into place; the old one is renamed to `<name>.before-update` and removed at the next start.
 
 mod archive;
 mod github;
@@ -33,7 +33,8 @@ pub use github::{
     newer_version, sum_for,
 };
 pub use install::{
-    CHECK_TIME_LIMIT, Location, STAGING_NAME, Target, clean_leftovers, locate, old_path,
+    CHECK_TIME_LIMIT, LEFTOVER_SUFFIX, Location, STAGING_NAME, Target, clean_leftovers, locate,
+    old_path, replaced_by,
 };
 pub use version::Version;
 
@@ -255,6 +256,9 @@ pub enum Outcome {
     Failed { version: Version, error: String },
     /// GitHub could not be asked: no connection, a rate limit or a server error.
     CouldNotCheck { error: String },
+    /// This program was already replaced by a newer one (an update renamed it while it ran):
+    /// nothing was downloaded; the newer program is used from the next start.
+    Replaced { restart: RestartPlan },
 }
 
 impl Outcome {
@@ -285,6 +289,9 @@ impl Outcome {
                 }
             },
             Self::Failed { version, .. } => format!("{version} could not be installed."),
+            Self::Replaced { .. } => {
+                "A newer RustMusic is already installed. Restart RustMusic to use it.".to_owned()
+            }
             Self::CouldNotCheck { .. } => {
                 "Could not look for a new version. Is this computer online?".to_owned()
             }
@@ -312,7 +319,7 @@ impl Outcome {
     /// 1 found but not installed.
     pub fn exit_code(&self) -> u8 {
         match self {
-            Self::UpToDate { .. } | Self::Installed { .. } => 0,
+            Self::UpToDate { .. } | Self::Installed { .. } | Self::Replaced { .. } => 0,
             Self::CouldNotCheck { .. } => 2,
             Self::Available { .. } | Self::Failed { .. } => 1,
         }
@@ -324,7 +331,7 @@ impl Outcome {
             Self::Installed { version, .. }
             | Self::Available { version, .. }
             | Self::Failed { version, .. } => Some(*version),
-            Self::UpToDate { .. } | Self::CouldNotCheck { .. } => None,
+            Self::UpToDate { .. } | Self::CouldNotCheck { .. } | Self::Replaced { .. } => None,
         }
     }
 }
@@ -377,6 +384,24 @@ pub fn check_and_install(config: &Config, progress: &dyn Fn(Progress)) -> Outcom
     };
     let available = |reason| Outcome::Available { version, reason };
     let failed = |error: String| Outcome::Failed { version, error };
+    let program = match install::running_program() {
+        Ok(program) => program,
+        Err(error) => return failed(format!("the running program cannot be found: {error}")),
+    };
+    // A copy whose program an update already renamed (this copy earlier, or another one) sees
+    // its own path as the leftover: it never updates that, it points at what replaced it.
+    if let Some(replacement) = replaced_by(&program, cfg!(target_os = "macos")) {
+        return if replacement.item().exists() {
+            Outcome::Replaced {
+                restart: RestartPlan::of(&replacement),
+            }
+        } else {
+            failed(format!(
+                "this program was replaced by an update, but nothing is at {} any more",
+                replacement.item().display()
+            ))
+        };
+    }
     let Some(build) = config.build else {
         return available(CannotInstall::OtherBuild);
     };
@@ -384,10 +409,6 @@ pub fn check_and_install(config: &Config, progress: &dyn Fn(Progress)) -> Outcom
         return available(CannotInstall::NoArchive);
     };
 
-    let program = match install::running_program() {
-        Ok(program) => program,
-        Err(error) => return failed(format!("the running program cannot be found: {error}")),
-    };
     let target = match locate(&program, cfg!(target_os = "macos")) {
         Location::Found(target) => target,
         Location::Translocated => return available(CannotInstall::Translocated),
@@ -395,6 +416,13 @@ pub fn check_and_install(config: &Config, progress: &dyn Fn(Progress)) -> Outcom
     let Some(folder) = target.item().parent() else {
         return failed(format!("{} has no folder", target.item().display()));
     };
+    // The leftover of an earlier update goes first: when it cannot be removed (on Windows, an
+    // older copy still runs from it), nothing is downloaded for nothing.
+    match install::remove_leftover(target.item()) {
+        Ok(()) => {}
+        Err(SwapError::NotWritable) => return available(CannotInstall::NotWritable),
+        Err(SwapError::Failed(error)) => return failed(error),
+    }
     let staging = match install::prepare_staging(folder, SystemTime::now()) {
         Ok(staging) => staging,
         Err(NoStaging::Busy) => return available(CannotInstall::Busy),
@@ -531,7 +559,7 @@ pub fn self_test_line() -> String {
 }
 
 /// At a normal start: removes, without a word, what earlier updates left next to the running
-/// program (its `.old` copy and an abandoned staging folder), on a background thread. The old
+/// program (its `.before-update` copy and an abandoned staging folder), on a background thread. The old
 /// program may still be closing (Windows does not remove a running program), so removing it
 /// is tried a few times.
 pub fn clean_leftovers_in_background() {
@@ -684,6 +712,24 @@ mod tests {
             Some(build) => assert!(line.contains(build.target), "{line}"),
             None => assert!(line.contains("only reports"), "{line}"),
         }
+    }
+
+    #[test]
+    fn a_replaced_program_points_at_its_replacement() {
+        let replaced = Outcome::Replaced {
+            restart: RestartPlan {
+                program: PathBuf::from("/a/rustmusic"),
+                bundle: None,
+            },
+        };
+        assert_eq!(
+            replaced.text(),
+            "A newer RustMusic is already installed. Restart RustMusic to use it."
+        );
+        assert_eq!(replaced.report(), replaced.text());
+        assert_eq!(replaced.exit_code(), 0);
+        assert_eq!(replaced.new_version(), None);
+        assert_eq!(LEFTOVER_SUFFIX, ".before-update");
     }
 
     #[test]

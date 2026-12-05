@@ -19,7 +19,8 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
 
 use rustmusic_player::update::{
-    ArchiveKind, Build, REPOSITORY_ID, STAGING_NAME, clean_leftovers, old_path, this_build,
+    ArchiveKind, Build, LEFTOVER_SUFFIX, REPOSITORY_ID, STAGING_NAME, clean_leftovers, old_path,
+    this_build,
 };
 use sha2::{Digest, Sha256};
 use wiremock::matchers::{method, path};
@@ -355,7 +356,7 @@ fn header<'a>(request: &'a Request, name: &str) -> &'a str {
         .unwrap_or("")
 }
 
-/// Removes the `.old` copy as a normal start would (Windows may hold a program that has just
+/// Removes the `.before-update` copy as a normal start would (Windows may hold a program that has just
 /// exited for a moment).
 fn clean_up_as_at_start(program: &Path) {
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -680,4 +681,48 @@ async fn a_bundle_is_replaced_whole_and_keeps_its_name() {
     );
     clean_up_as_at_start(&bundle);
     assert!(!old.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_program_already_replaced_by_an_update_does_not_update_its_leftover() {
+    if skip_without_build() {
+        return;
+    }
+    // What an update leaves while the old copy still runs: the old program renamed with the
+    // leftover suffix, and the new one under the program's name.
+    let dir = tempfile::tempdir().unwrap();
+    let new = dir.path().join("rustmusic");
+    std::fs::copy(NEW_PROGRAM, &new).unwrap();
+    let leftover = dunce::canonicalize(dir.path())
+        .unwrap()
+        .join(format!("rustmusic{LEFTOVER_SUFFIX}"));
+    std::fs::copy(PLAYER, &leftover).unwrap();
+    let (new_sum, leftover_sum) = (file_sum(&new), file_sum(&leftover));
+
+    let server = MockServer::start().await;
+    FakeRelease::with_new_program("9.9.9").serve(&server).await;
+    let (status, output) = run_update(&leftover, &server.uri(), None).await;
+    assert_eq!(status, 0, "{output}");
+    assert!(
+        output.contains("A newer RustMusic is already installed. Restart RustMusic to use it."),
+        "{output}"
+    );
+    assert!(!downloaded_anything(&server).await);
+    assert_eq!(file_sum(&new), new_sum);
+    assert_eq!(file_sum(&leftover), leftover_sum);
+    let mut names: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["rustmusic", "rustmusic.before-update"]);
+
+    // Nothing in its place any more: said plainly, and nothing changes.
+    std::fs::remove_file(&new).unwrap();
+    let (status, output) = run_update(&leftover, &server.uri(), None).await;
+    assert_eq!(status, 1, "{output}");
+    assert!(output.contains("nothing is at"), "{output}");
+    assert_eq!(file_sum(&leftover), leftover_sum);
+    assert!(!new.exists());
 }

@@ -87,11 +87,75 @@ pub fn running_program() -> io::Result<PathBuf> {
     dunce::canonicalize(std::env::current_exe()?)
 }
 
-/// The name an item is moved to while it is replaced: `<name>.old`, next to it.
+/// What is added to the name of the item an update replaced, which is left next to the new
+/// one until the next start: a name nobody gives their own files, since the player removes it.
+pub const LEFTOVER_SUFFIX: &str = ".before-update";
+
+/// The name an item is moved to while it is replaced: `<name>.before-update`, next to it.
 pub fn old_path(item: &Path) -> PathBuf {
     let mut name: OsString = item.file_name().map(OsString::from).unwrap_or_default();
-    name.push(".old");
+    name.push(LEFTOVER_SUFFIX);
     item.with_file_name(name)
+}
+
+/// The path without the leftover suffix, when `item`'s name ends with it (and has something
+/// before it).
+fn without_suffix(item: &Path) -> Option<PathBuf> {
+    let name = item.file_name()?.to_str()?;
+    let original = name.strip_suffix(LEFTOVER_SUFFIX)?;
+    (!original.is_empty()).then(|| item.with_file_name(original))
+}
+
+/// When the running program at `program` is itself what an update left behind (an update,
+/// by this copy or another one, renamed it while it ran), the new program that took its place:
+/// the same path without the suffix (on macOS, the bundle `<Something>.app` for a program in
+/// `<Something>.app.before-update/Contents/MacOS/`). Pure path logic; whether something is
+/// there is checked by the caller. `None` for a program that was not replaced.
+pub fn replaced_by(program: &Path, macos: bool) -> Option<Target> {
+    if let Some(original) = without_suffix(program) {
+        return Some(Target::Executable(original));
+    }
+    if !macos {
+        return None;
+    }
+    let macos_folder = program
+        .parent()
+        .filter(|folder| folder.file_name().is_some_and(|name| name == "MacOS"))?;
+    let contents = macos_folder
+        .parent()
+        .filter(|folder| folder.file_name().is_some_and(|name| name == "Contents"))?;
+    let leftover = contents.parent()?;
+    let bundle = without_suffix(leftover).filter(|bundle| {
+        bundle
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("app"))
+    })?;
+    let program = bundle
+        .join("Contents")
+        .join("MacOS")
+        .join(program.file_name()?);
+    Some(Target::Bundle { bundle, program })
+}
+
+/// Removes the leftover of an earlier update next to `item`, if there is one. On Windows it
+/// cannot be removed while an older copy of the player still runs from it.
+pub fn remove_leftover(item: &Path) -> Result<(), SwapError> {
+    let old = old_path(item);
+    match fs::symlink_metadata(&old) {
+        Ok(metadata) => remove_item(&old, &metadata).map_err(|error| {
+            if is_not_writable(&error) && !cfg!(windows) {
+                SwapError::NotWritable
+            } else {
+                SwapError::Failed(format!(
+                    "{} is left from an earlier update and cannot be removed (is an older \
+                     copy of RustMusic still running?): {error}",
+                    old.display()
+                ))
+            }
+        }),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(SwapError::Failed(error.to_string())),
+    }
 }
 
 /// Whether an error means that the folder may not be written.
@@ -290,27 +354,13 @@ pub enum SwapError {
     Failed(String),
 }
 
-/// Puts `new` in place of `current`: `current` is renamed to `<name>.old`, then `new` is
-/// renamed to `current`; when that fails, the old one is renamed back. Both are in the same
-/// folder (so on the same volume). The running program is renamed, never written over (which
-/// Windows does not allow). A `.old` item left by an earlier update is removed first.
+/// Puts `new` in place of `current`: `current` is renamed to `<name>.before-update`, then
+/// `new` is renamed to `current`; when that fails, the old one is renamed back. Both are in the
+/// same folder (so on the same volume). The running program is renamed, never written over
+/// (which Windows does not allow). An item left by an earlier update is removed first.
 pub fn swap(current: &Path, new: &Path) -> Result<(), SwapError> {
     let old = old_path(current);
-    match fs::symlink_metadata(&old) {
-        Ok(metadata) => remove_item(&old, &metadata).map_err(|error| {
-            if is_not_writable(&error) && !cfg!(windows) {
-                SwapError::NotWritable
-            } else {
-                SwapError::Failed(format!(
-                    "{} is left from an earlier update and cannot be removed (is an older \
-                     copy of RustMusic still running?): {error}",
-                    old.display()
-                ))
-            }
-        })?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(SwapError::Failed(error.to_string())),
-    }
+    remove_leftover(current)?;
     if let Err(error) = fs::rename(current, &old) {
         return Err(if is_not_writable(&error) {
             SwapError::NotWritable
@@ -341,7 +391,7 @@ pub fn swap(current: &Path, new: &Path) -> Result<(), SwapError> {
     Ok(())
 }
 
-/// Removes what earlier updates left next to `item`: its `.old` copy, and a staging folder
+/// Removes what earlier updates left next to `item`: its `.before-update` copy, and a staging folder
 /// more than [`STALE_AFTER`] old (at `now`). Returns what was removed. Errors are only logged.
 pub fn clean_leftovers(item: &Path, now: SystemTime) -> Vec<PathBuf> {
     let mut removed = Vec::new();
@@ -420,11 +470,11 @@ mod tests {
     fn the_old_copy_is_named_after_the_item() {
         assert_eq!(
             old_path(Path::new("/a/rustmusic.exe")),
-            PathBuf::from("/a/rustmusic.exe.old")
+            PathBuf::from("/a/rustmusic.exe.before-update")
         );
         assert_eq!(
             old_path(Path::new("/a/Check.app")),
-            PathBuf::from("/a/Check.app.old")
+            PathBuf::from("/a/Check.app.before-update")
         );
     }
 
@@ -587,5 +637,84 @@ mod tests {
         assert!(error.contains("did not answer"), "{error}");
         assert!(started.elapsed() < Duration::from_secs(10));
         assert!(check_program(&dir.path().join("missing"), version, CHECK_TIME_LIMIT).is_err());
+    }
+}
+
+#[cfg(test)]
+mod leftover_tests {
+    use super::*;
+
+    #[test]
+    fn a_program_named_as_a_leftover_was_replaced_by_the_one_without_the_suffix() {
+        for macos in [false, true] {
+            assert_eq!(
+                replaced_by(Path::new("/opt/rm/rustmusic.before-update"), macos),
+                Some(Target::Executable(PathBuf::from("/opt/rm/rustmusic")))
+            );
+            assert_eq!(
+                replaced_by(Path::new("C:/RustMusic/rustmusic.exe.before-update"), macos),
+                Some(Target::Executable(PathBuf::from(
+                    "C:/RustMusic/rustmusic.exe"
+                )))
+            );
+            for program in [
+                "/opt/rm/rustmusic",
+                "/opt/rm/.before-update",
+                "/opt/rm/rustmusic.before-update.txt",
+                "/opt/rm/rustmusic.old",
+                "/opt/rm.before-update/rustmusic",
+            ] {
+                assert_eq!(replaced_by(Path::new(program), macos), None, "{program}");
+            }
+        }
+        // On macOS, a program inside a bundle that was replaced: the new bundle.
+        let inside = Path::new("/Applications/My Music.app.before-update/Contents/MacOS/rustmusic");
+        assert_eq!(
+            replaced_by(inside, true),
+            Some(Target::Bundle {
+                bundle: PathBuf::from("/Applications/My Music.app"),
+                program: PathBuf::from("/Applications/My Music.app/Contents/MacOS/rustmusic"),
+            })
+        );
+        assert_eq!(replaced_by(inside, false), None);
+        assert_eq!(
+            replaced_by(
+                Path::new("/Applications/My Music.app/Contents/MacOS/rustmusic"),
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            replaced_by(
+                Path::new("/A/Folder.before-update/Contents/MacOS/rustmusic"),
+                true
+            ),
+            None,
+            "not a bundle"
+        );
+        // A leftover is never taken for something to update.
+        assert_eq!(
+            replaced_by(&old_path(Path::new("/opt/rm/rustmusic")), false),
+            Some(Target::Executable(PathBuf::from("/opt/rm/rustmusic")))
+        );
+    }
+
+    #[test]
+    fn a_leftover_is_removed_before_anything_is_downloaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("rustmusic");
+        fs::write(&program, b"running").unwrap();
+        // Nothing to remove.
+        remove_leftover(&program).unwrap();
+        fs::write(old_path(&program), b"older").unwrap();
+        remove_leftover(&program).unwrap();
+        assert!(!old_path(&program).exists());
+        // A bundle left behind is removed whole.
+        let bundle = dir.path().join("Check.app");
+        fs::create_dir_all(old_path(&bundle).join("Contents/MacOS")).unwrap();
+        fs::write(old_path(&bundle).join("Contents/MacOS/rustmusic"), b"x").unwrap();
+        remove_leftover(&bundle).unwrap();
+        assert!(!old_path(&bundle).exists());
+        assert_eq!(fs::read(&program).unwrap(), b"running");
     }
 }
