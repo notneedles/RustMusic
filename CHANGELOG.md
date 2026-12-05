@@ -9,7 +9,8 @@ versions without a changelog.
 ## [5.2.0] - 2026-12-05
 
 Media keys, an automatic scan of the music folder, a player that remembers its window and its
-queue, and a queue that can be edited. The server, its routes and its answers are unchanged.
+queue, a queue that can be edited, and a new layout for the player that makes better use of
+large screens, in the same colours. The server, its routes and its answers are unchanged.
 
 ### Added
 
@@ -46,6 +47,27 @@ queue, and a queue that can be edited. The server, its routes and its answers ar
 
 ### Changed
 
+- **A new layout, same colours.** The pages now grow with the window instead of leaving empty
+  space on a large screen:
+  - **Album pages** have a large cover with the title in bold beside it, the artist in the
+    accent colour just under it (click it for the artist's page), a line with the genre and
+    year, the number of tracks and the total time, and the Play and Shuffle buttons, all
+    centred on the cover. The track list spans the width of the page with thin lines between
+    the rows. In a narrow window the cover goes above the title.
+  - **Search** is now a page of its own: click **Search** at the top of the sidebar (or press
+    Ctrl+F) to get a large search field, ready for typing, with the results under it as you
+    type. The search field is no longer in the sidebar. The text stays when you open a result,
+    so Back returns to the same results.
+  - **Home** shows fewer, larger album covers that fill the row (about three across in a
+    1280-wide window, five on a 1920-wide screen) with the start of the next one showing, the
+    newest tracks in one to four even columns, and larger artist pictures.
+  - **Albums, Recently Added and Artists** fill each row to the right margin. The Artists page
+    is now a grid of round pictures with the name and the numbers of albums and tracks under
+    each.
+  - **Every track row shows its three-dots menu button**, not only under the pointer.
+  - The sidebar has a larger icon and name at the top, and slightly larger entries.
+  - Page margins and titles grow with the window, from the smallest window (900 × 600) to a
+    large screen.
 - When the album or artist page that is open disappears after a scan, the albums or artists
   page is shown instead of the home page.
 - A scan that finds nothing new leaves the page as it is, including the selected row.

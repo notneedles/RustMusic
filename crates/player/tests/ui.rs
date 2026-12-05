@@ -405,14 +405,11 @@ fn ctrl_f_opens_the_search_page_and_focuses_the_field() {
     harness.step();
     assert_eq!(harness.state().page(), &Page::Search);
     assert!(harness.get_by_role(Role::TextInput).is_focused());
-    // Escape leaves the field first, then goes back to the page Ctrl+F was pressed on.
-    harness.key_press(Key::Escape);
-    harness.run_ok();
-    assert_eq!(harness.state().page(), &Page::Search);
-    assert!(!harness.get_by_role(Role::TextInput).is_focused());
+    // Escape goes back to the page Ctrl+F was pressed on, as from any page.
     harness.key_press(Key::Escape);
     harness.run_ok();
     assert_eq!(harness.state().page(), &Page::Albums);
+    assert!(harness.query_by_role(Role::TextInput).is_none());
 }
 
 #[test]

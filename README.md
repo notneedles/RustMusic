@@ -148,8 +148,9 @@ read"; click it to see which files and why.
 
 ### The sidebar and the home page
 
-The sidebar is a rounded panel on the left. From top to bottom it has the search field,
-**Home**, then under **Library**: **Recently Added**, **Artists**, **Albums** and **Tracks**.
+The sidebar is a rounded panel on the left. From top to bottom it has the icon and name of
+the program, **Search**, **Home**, then under **Library**: **Recently Added**, **Artists**,
+**Albums** and **Tracks**.
 At the bottom are the numbers of tracks and albums (or the progress of a scan), the link to
 the files that could not be read when there are any, and **Settings**.
 
@@ -157,15 +158,18 @@ Once the library is loaded, the player opens on **Home**, which shows what you a
 three shelves:
 
 - **Recently Added**: up to 12 albums as large covers, the newest first, in a row that
-  scrolls sideways. Above each cover are the genre and year, the title and the artist. Click
+  scrolls sideways. The covers grow with the window and fill the row, about three across in
+  a 1280-wide window and five on a 1920-wide screen, with the start of the next one showing
+  at the right end. Above each cover are the genre and year, the title and the artist. Click
   an album to open it, or the play button that shows when you hover over its cover to play
   it.
 - **Tracks**: the newest tracks, four rows of one to three columns depending on the width of
-  the window. Double-click one (or select it and press Enter) to play it; the tracks added
-  before it are queued after it.
+  the window (four on a very wide one), each with its cover, title, artist and three-dots
+  menu. Double-click one (or select it and press Enter) to play it; the tracks added before it
+  are queued after it.
 - **Artists**: up to 12 artists who have an album, the artist of the newest album first, as
   round pictures (the cover of their newest album, or their initial when it has no cover), in
-  a row that scrolls sideways. Click one to open their page.
+  a row that scrolls sideways and fills the width the same way. Click one to open their page.
 
 The arrow after each heading opens the whole list: the Recently Added page, the tracks table
 or the artists.
@@ -176,16 +180,27 @@ its files. Files that were copied or restored without keeping their times count 
 ### Albums, artists and tracks
 
 - **Recently Added**: all albums as a grid of covers, the one with the newest file first.
-- **Artists**: everyone named in an artist or album-artist tag, with a round picture (the
-  cover of their newest album, or their initial when there is none). An artist's page
-  lists their albums, then their tracks without an album, with a **Play** button that plays
-  all of them.
-- **Albums**: a grid of covers, ordered by artist, then name. Click an album to open its page,
-  with its tracks by disc and track number, **Play** and **Shuffle** buttons, and the colour
-  of its cover behind the header. Hover over a cover to show its play button. Click the
-  artist's name on an album page to open the artist.
+- **Artists**: a grid of everyone named in an artist or album-artist tag, each with a round
+  picture (the cover of their newest album, or their initial when there is none), their name
+  and their numbers of albums and tracks. An artist's page lists their albums, then their
+  tracks without an album, with a **Play** button that plays all of them.
+- **Albums**: a grid of covers, ordered by artist, then name. Hover over a cover to show its
+  play button. The grids fill the width of the window: the covers get a little larger or
+  smaller so that each row ends at the right margin.
+
+Click an album to open its page. At the top are the cover and, beside it, the title, the
+artist (click it to open the artist's page), the genre and year, the number of tracks and the
+total time, and the **Play** and **Shuffle** buttons, on a wash of the cover's colour. In a
+narrow window the cover goes above the title. Under it, the tracks are listed by disc and
+track number across the width of the page, separated by thin lines: the number (the track that
+plays shows a sound or pause mark instead, and its title is in the accent colour), the title
+(with the track's artist under it when it is not the album's), the length and the three-dots
+menu.
 - **Tracks**: a table of every track. Click a column header (Title, Artist, Album, Duration)
   to sort by it; click it again to reverse the order.
+
+The page margins and titles grow with the window, from a small window (900 × 600 at least) to
+a large screen.
 
 Albums and artists are built from the tags of the files, the same way as in the server (see
 [How albums and artists are built](#how-albums-and-artists-are-built)). A track without an
@@ -196,10 +211,12 @@ from an album or artist page.
 
 ### Search
 
-Type in the search field at the top of the sidebar. The page then shows the artists, albums
-and tracks that match (typing on an album, artist or settings page goes to the results). Case is ignored, and any part of a title or name matches: tracks match
-on their title, artist, album or album artist. Up to 100 matching tracks are shown. Clear the
-field, or click a list in the sidebar, to leave the search.
+Click **Search** in the sidebar (or press Ctrl+F, Cmd+F on macOS) to open the search page:
+a large field at the top, ready for typing. As you type, the page shows the artists, albums
+and tracks that match, or says that nothing matches. Case is ignored, and any part of a title
+or name matches: tracks match on their title, artist, album or album artist. Up to 100
+matching tracks are shown. The cross at the end of the field empties it. The text stays when
+you open a result or another page, so Back (or **Search** again) shows the same results.
 
 ### Playing music
 
@@ -257,8 +274,8 @@ of the list, as before.
 ### The track menu
 
 Every track row (on album and artist pages, in the tracks table, in search results and on the
-home page) has a button with three dots at its right end. It shows when the pointer is on the
-row and on the selected row. Click it, or right-click the row, to open a menu:
+home page) has a button with three dots at its right end, always shown. Click it, or
+right-click the row, to open a menu:
 
 - **Play**: plays the track and queues the rest of its list, like a double-click.
 - **Play Next**: puts the track right after the one that plays, without interrupting it (with
@@ -292,8 +309,8 @@ Shuffle is the first button on the left of the player, repeat the last of the pl
 | --- | ------------ |
 | Space | Play or pause (not while you type in a field) |
 | Enter | Play the selected track (not while a menu is open) |
-| Ctrl+F (Cmd+F on macOS) | Go to the search field |
-| Escape | Close the open menu; otherwise go back to the previous page |
+| Ctrl+F (Cmd+F on macOS) | Open the search page with its field ready for typing |
+| Escape | Close the open menu; otherwise go back to the previous page (also from the search field) |
 
 ### Media keys and the system's media controls
 
