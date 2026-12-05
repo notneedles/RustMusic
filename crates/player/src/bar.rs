@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use eframe::egui::{
-    self, Align, Align2, CornerRadius, FontId, Frame, Id, Layout, Margin, Rect, RichText, Role,
-    ScrollArea, Sense, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
+    self, Align, Align2, CornerRadius, Frame, Id, Layout, Margin, Rect, RichText, Role, ScrollArea,
+    Sense, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 
 use crate::app::{Page, PlayerApp};
@@ -12,34 +12,44 @@ use crate::formats::{format_seconds, group_thousands};
 use crate::pages::track_cover_request;
 use crate::playback::Status;
 use crate::queue::RepeatMode;
+use crate::theme::{Weight, font};
 use crate::views::track_artist;
 use crate::widgets::{self, Icon, IconLook};
 
-/// Height of the player bar.
-pub const BAR_HEIGHT: f32 = 96.0;
+/// Height of the floating player card.
+pub const BAR_HEIGHT: f32 = 88.0;
+/// Room taken at the bottom of the window by the card and the space around it.
+pub const BAR_SPACE: f32 = BAR_HEIGHT + 20.0;
 /// Height of a queue row.
-const QUEUE_ROW: f32 = 52.0;
+const QUEUE_ROW: f32 = 54.0;
 
 impl PlayerApp {
     pub(crate) fn player_bar(&mut self, ui: &mut Ui) {
         let palette = widgets::palette(ui);
         egui::Panel::bottom("player-bar")
-            .exact_size(BAR_HEIGHT)
+            .exact_size(BAR_SPACE)
             .resizable(false)
             .show_separator_line(false)
-            .frame(
-                Frame::new()
-                    .fill(palette.surface)
-                    .inner_margin(Margin::symmetric(18, 12)),
-            )
+            .frame(Frame::new().fill(palette.background).inner_margin(Margin {
+                left: 12,
+                right: 12,
+                top: 4,
+                bottom: 16,
+            }))
             .show(ui, |ui| {
-                let full = ui.max_rect();
-                ui.painter().hline(
-                    full.expand2(vec2(18.0, 0.0)).x_range(),
-                    full.top() - 12.0,
+                // A floating rounded card.
+                let card = ui.max_rect();
+                widgets::paint_shadow(ui.painter(), card, 16, 24, &palette);
+                ui.painter()
+                    .rect_filled(card, CornerRadius::same(16), palette.raised);
+                ui.painter().rect_stroke(
+                    card,
+                    CornerRadius::same(16),
                     egui::Stroke::new(1.0, palette.separator),
+                    egui::StrokeKind::Inside,
                 );
-                let side = (full.width() * 0.27).clamp(220.0, 340.0);
+                let full = card.shrink2(vec2(14.0, 10.0));
+                let side = (full.width() * 0.28).clamp(220.0, 340.0);
                 let left = Rect::from_min_max(full.min, pos2(full.left() + side, full.bottom()));
                 let right = Rect::from_min_max(pos2(full.right() - side, full.top()), full.max);
                 let centre = Rect::from_min_max(
@@ -61,7 +71,7 @@ impl PlayerApp {
         let palette = widgets::palette(ui);
         let rect = ui.max_rect();
         let thumb =
-            Rect::from_min_size(pos2(rect.left(), rect.center().y - 32.0), Vec2::splat(64.0));
+            Rect::from_min_size(pos2(rect.left(), rect.center().y - 28.0), Vec2::splat(56.0));
         let text_left = thumb.right() + 14.0;
         let text_width = (rect.right() - text_left).max(20.0);
         let Some(track) = self.playback.current().cloned() else {
@@ -90,7 +100,7 @@ impl PlayerApp {
                 pos2(text_left, rect.center().y),
                 Align2::LEFT_CENTER,
                 message,
-                FontId::proportional(14.0),
+                font(Weight::Regular, 14.0),
                 colour,
             );
             return;
@@ -107,10 +117,10 @@ impl PlayerApp {
         let response = response.on_hover_text("Show the album");
         let key = format!("track:{}", track.id);
         let cover = self.covers.get(&key, || track_cover_request(&track));
-        widgets::paint_cover(ui, thumb, cover, 8);
+        widgets::paint_cover(ui, thumb, cover, 6);
         let painter = ui.painter();
         let title_colour = if response.hovered() {
-            palette.accent
+            palette.accent_text
         } else {
             palette.text
         };
@@ -119,7 +129,7 @@ impl PlayerApp {
             painter,
             pos2(text_left, y),
             &track.title,
-            FontId::proportional(15.5),
+            font(Weight::Medium, 14.5),
             title_colour,
             text_width,
         ) + 4.0;
@@ -127,7 +137,7 @@ impl PlayerApp {
             painter,
             pos2(text_left, y),
             &artist,
-            FontId::proportional(13.0),
+            font(Weight::Regular, 13.0),
             palette.weak_text,
             text_width,
         );
@@ -142,7 +152,7 @@ impl PlayerApp {
                 pos2(text_left, thumb.bottom() - 2.0),
                 Align2::LEFT_BOTTOM,
                 "No audio device found",
-                FontId::proportional(12.0),
+                font(Weight::Regular, 12.0),
                 palette.warning,
             );
         }
@@ -163,18 +173,18 @@ impl PlayerApp {
         let palette = widgets::palette(ui);
         let rect = ui.max_rect();
         let has_track = self.playback.current().is_some();
-        // The buttons, centred on the upper half.
-        let buttons_width = 5.0 * 40.0 + 4.0 * 14.0;
+        // The buttons, centred on the upper part: plain glyphs, play/pause the largest.
+        let buttons_width = 32.0 * 2.0 + 40.0 * 2.0 + 48.0 + 4.0 * 18.0;
         let buttons = Rect::from_center_size(
             pos2(rect.center().x, rect.top() + 22.0),
-            vec2(buttons_width, 44.0),
+            vec2(buttons_width, 48.0),
         );
         ui.scope_builder(
             UiBuilder::new()
                 .max_rect(buttons)
                 .layout(Layout::left_to_right(Align::Center)),
             |ui| {
-                ui.spacing_mut().item_spacing.x = 14.0;
+                ui.spacing_mut().item_spacing.x = 18.0;
                 let shuffle_look = if self.playback.shuffle() {
                     IconLook::On
                 } else {
@@ -185,14 +195,21 @@ impl PlayerApp {
                 } else {
                     "Shuffle: off"
                 };
-                if widgets::icon_button(ui, Icon::Shuffle, shuffle_label, 36.0, shuffle_look)
+                if widgets::icon_button(ui, Icon::Shuffle, shuffle_label, 32.0, shuffle_look)
                     .clicked()
                 {
                     self.toggle_shuffle();
                 }
                 ui.add_enabled_ui(has_track, |ui| {
-                    if widgets::icon_button(ui, Icon::Previous, "Previous", 36.0, IconLook::Plain)
-                        .clicked()
+                    if widgets::icon_button_scaled(
+                        ui,
+                        Icon::Previous,
+                        "Previous",
+                        40.0,
+                        0.55,
+                        IconLook::Strong,
+                    )
+                    .clicked()
                     {
                         self.playback.previous();
                     }
@@ -201,10 +218,20 @@ impl PlayerApp {
                     } else {
                         (Icon::Play, "Play")
                     };
-                    if widgets::icon_button(ui, icon, label, 44.0, IconLook::Accent).clicked() {
+                    if widgets::icon_button_scaled(ui, icon, label, 48.0, 0.72, IconLook::Strong)
+                        .clicked()
+                    {
                         self.playback.toggle();
                     }
-                    if widgets::icon_button(ui, Icon::Next, "Next", 36.0, IconLook::Plain).clicked()
+                    if widgets::icon_button_scaled(
+                        ui,
+                        Icon::Next,
+                        "Next",
+                        40.0,
+                        0.55,
+                        IconLook::Strong,
+                    )
+                    .clicked()
                     {
                         self.playback.next();
                     }
@@ -215,35 +242,35 @@ impl PlayerApp {
                     RepeatMode::All => (Icon::Repeat, IconLook::On),
                     RepeatMode::One => (Icon::RepeatOne, IconLook::On),
                 };
-                if widgets::icon_button(ui, icon, repeat.label(), 36.0, look).clicked() {
+                if widgets::icon_button(ui, icon, repeat.label(), 32.0, look).clicked() {
                     self.cycle_repeat();
                 }
             },
         );
 
-        // The position: elapsed, slider, total.
+        // The position: elapsed, a thin progress line, total.
         let duration = self
             .playback
             .duration()
             .map_or(0.0, |duration| duration.as_secs_f32());
         let position = self.playback.position().as_secs_f32().min(duration);
         let seek_row = Rect::from_min_max(
-            pos2(rect.left(), rect.bottom() - 26.0),
+            pos2(rect.left(), rect.bottom() - 20.0),
             pos2(rect.right(), rect.bottom()),
         );
-        let time_width = 52.0;
+        let time_width = 48.0;
         let shown = self.seek_drag.unwrap_or(position);
-        let small = FontId::proportional(12.0);
+        let small = font(Weight::Medium, 11.5);
         let painter = ui.painter();
         painter.text(
-            pos2(seek_row.left() + time_width - 8.0, seek_row.center().y),
+            pos2(seek_row.left() + time_width - 10.0, seek_row.center().y),
             Align2::RIGHT_CENTER,
             format_seconds(f64::from(shown)),
             small.clone(),
             palette.weak_text,
         );
         painter.text(
-            pos2(seek_row.right() - time_width + 8.0, seek_row.center().y),
+            pos2(seek_row.right() - time_width + 10.0, seek_row.center().y),
             Align2::LEFT_CENTER,
             format_seconds(f64::from(duration)),
             small,
@@ -255,14 +282,15 @@ impl PlayerApp {
         );
         let can_seek = has_track && duration > 0.0 && self.playback.status() != Status::Stopped;
         ui.scope_builder(UiBuilder::new().max_rect(slider_rect), |ui| {
-            ui.spacing_mut().slider_width = slider_rect.width();
             let mut value = shown;
-            let response = ui
-                .add_enabled(
-                    can_seek,
-                    egui::Slider::new(&mut value, 0.0..=duration.max(0.01)).show_value(false),
-                )
-                .accessible_name("Seek");
+            let response = widgets::thin_slider(
+                ui,
+                slider_rect.width(),
+                &mut value,
+                duration,
+                "Seek",
+                can_seek,
+            );
             if response.dragged() {
                 self.seek_drag = Some(value);
             }
@@ -275,7 +303,7 @@ impl PlayerApp {
     }
 
     fn volume_controls(&mut self, ui: &mut Ui) {
-        // Right to left: queue, volume slider, mute.
+        // Right to left: queue, volume line, mute.
         let queue_look = if self.show_queue {
             IconLook::On
         } else {
@@ -286,15 +314,12 @@ impl PlayerApp {
         } else {
             "Show the queue"
         };
-        if widgets::icon_button(ui, Icon::Queue, queue_label, 36.0, queue_look).clicked() {
+        if widgets::icon_button(ui, Icon::Queue, queue_label, 34.0, queue_look).clicked() {
             self.show_queue = !self.show_queue;
         }
-        ui.add_space(8.0);
-        ui.spacing_mut().slider_width = 110.0;
+        ui.add_space(10.0);
         let mut volume = self.playback.volume();
-        let response = ui
-            .add(egui::Slider::new(&mut volume, 0.0..=1.0).show_value(false))
-            .accessible_name("Volume");
+        let response = widgets::thin_slider(ui, 104.0, &mut volume, 1.0, "Volume", true);
         if response.changed() {
             self.set_volume(volume);
         }
@@ -306,7 +331,7 @@ impl PlayerApp {
         } else {
             (Icon::Volume, "Mute")
         };
-        if widgets::icon_button(ui, icon, label, 34.0, IconLook::Plain).clicked() {
+        if widgets::icon_button(ui, icon, label, 32.0, IconLook::Plain).clicked() {
             self.toggle_mute();
         }
     }
@@ -324,7 +349,13 @@ impl PlayerApp {
                     .inner_margin(Margin::symmetric(16, 18)),
             )
             .show(ui, |ui| {
-                ui.label(RichText::new("Queue").size(21.0).strong());
+                let full = ui.max_rect();
+                ui.painter().vline(
+                    full.left() - 16.0 + 0.5,
+                    (full.top() - 18.0)..=(full.bottom() + 18.0),
+                    egui::Stroke::new(1.0, palette.separator),
+                );
+                ui.label(RichText::new("Playing Next").font(font(Weight::Bold, 21.0)));
                 ui.add_space(10.0);
                 let Some(current) = self.playback.current().cloned() else {
                     ui.label(
@@ -333,19 +364,14 @@ impl PlayerApp {
                     );
                     return;
                 };
-                ui.label(RichText::new("NOW PLAYING").small().strong().color(palette.weak_text));
+                widgets::caption(ui, "Now playing");
                 ui.add_space(4.0);
                 let width = ui.available_width();
                 let (rect, _) = ui.allocate_exact_size(vec2(width, QUEUE_ROW), Sense::hover());
                 self.queue_row(ui, rect, &current, true);
                 ui.add_space(14.0);
                 let upcoming: Vec<_> = self.playback.queue().upcoming().cloned().collect();
-                ui.label(
-                    RichText::new(format!("NEXT UP ({})", group_thousands(upcoming.len())))
-                        .small()
-                        .strong()
-                        .color(palette.weak_text),
-                );
+                widgets::caption(ui, &format!("Next up ({})", group_thousands(upcoming.len())));
                 ui.add_space(4.0);
                 if upcoming.is_empty() {
                     let text = if self.playback.repeat() == RepeatMode::Off {
@@ -406,7 +432,7 @@ impl PlayerApp {
         }
         let painter = ui.painter();
         if response.hovered() {
-            painter.rect_filled(rect, CornerRadius::same(6), palette.raised);
+            painter.rect_filled(rect, CornerRadius::same(8), palette.hover);
         }
         let thumb = Rect::from_min_size(rect.left_top() + vec2(4.0, 6.0), Vec2::splat(40.0));
         let key = format!("track:{}", track.id);
@@ -415,7 +441,7 @@ impl PlayerApp {
         let left = thumb.right() + 10.0;
         let width = rect.right() - left - 6.0;
         let colour = if current {
-            palette.accent
+            palette.accent_text
         } else {
             palette.text
         };
@@ -423,7 +449,7 @@ impl PlayerApp {
             painter,
             pos2(left, rect.top() + 8.0),
             &track.title,
-            FontId::proportional(14.0),
+            font(Weight::Regular, 14.0),
             colour,
             width,
         );
@@ -431,7 +457,7 @@ impl PlayerApp {
             painter,
             pos2(left, rect.top() + 10.0 + h),
             track_artist(track),
-            FontId::proportional(12.5),
+            font(Weight::Regular, 12.5),
             palette.weak_text,
             width,
         );

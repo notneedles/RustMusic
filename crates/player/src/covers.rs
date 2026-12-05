@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
-use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions, load::SizedTexture};
+use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions, load::SizedTexture};
 use rustmusic_core::config::{DEFAULT_COVERART_URL, DEFAULT_MUSICBRAINZ_URL, parse_base_url};
 use rustmusic_core::covers::{embedded_cover, folder_cover, sniff_image_type};
 use rustmusic_core::online::OnlineClient;
@@ -50,7 +50,12 @@ pub enum Cover {
 
 enum Slot {
     Loading,
-    Ready { texture: TextureHandle, used: u64 },
+    Ready {
+        texture: TextureHandle,
+        used: u64,
+        /// A deep version of the cover's main colour, for backgrounds.
+        colour: Color32,
+    },
     Missing,
 }
 
@@ -101,7 +106,7 @@ impl Jobs {
     }
 }
 
-type Found = (String, Option<ColorImage>);
+type Found = (String, Option<Decoded>);
 
 /// The cover cache of the window.
 pub struct CoverCache {
@@ -172,7 +177,7 @@ impl CoverCache {
     pub fn get(&mut self, key: &str, request: impl FnOnce() -> CoverRequest) -> Cover {
         self.clock += 1;
         match self.slots.get_mut(key) {
-            Some(Slot::Ready { texture, used }) => {
+            Some(Slot::Ready { texture, used, .. }) => {
                 *used = self.clock;
                 Cover::Ready(SizedTexture::from_handle(texture))
             }
@@ -194,13 +199,14 @@ impl CoverCache {
                 continue;
             };
             *slot = match image {
-                Some(image) => Slot::Ready {
+                Some(decoded) => Slot::Ready {
                     texture: ctx.load_texture(
                         format!("cover:{key}"),
-                        image,
+                        decoded.image,
                         TextureOptions::LINEAR,
                     ),
                     used: self.clock,
+                    colour: decoded.colour,
                 },
                 None => Slot::Missing,
             };
@@ -284,7 +290,7 @@ impl LocalWorker {
         }
     }
 
-    fn answer(&self, key: String, image: Option<ColorImage>) {
+    fn answer(&self, key: String, image: Option<Decoded>) {
         // The window may be gone; then nobody needs the answer.
         let _ = self.sender.send((key, image));
         (self.repaint)();
@@ -359,8 +365,25 @@ fn connect() -> Option<(tokio::runtime::Runtime, OnlineClient)> {
     Some((runtime, client))
 }
 
+impl CoverCache {
+    /// The deep main colour of the cover `key`, once it is loaded.
+    pub fn colour(&self, key: &str) -> Option<Color32> {
+        match self.slots.get(key) {
+            Some(Slot::Ready { colour, .. }) => Some(*colour),
+            _ => None,
+        }
+    }
+}
+
+/// A decoded cover: the square texture image and a deep version of its main colour.
+#[derive(Debug, Clone)]
+pub struct Decoded {
+    pub image: ColorImage,
+    pub colour: Color32,
+}
+
 /// The embedded picture of `file`, or else the image file next to it, decoded.
-pub fn local_cover(file: &Path) -> Option<ColorImage> {
+pub fn local_cover(file: &Path) -> Option<Decoded> {
     if let Some(image) = embedded_cover(file).and_then(|cover| decode(&cover.bytes)) {
         return Some(image);
     }
@@ -376,7 +399,7 @@ pub fn local_cover(file: &Path) -> Option<ColorImage> {
 }
 
 /// Decodes image bytes into a square texture image, if they are a recognised image format.
-pub fn decode(bytes: &[u8]) -> Option<ColorImage> {
+pub fn decode(bytes: &[u8]) -> Option<Decoded> {
     sniff_image_type(bytes)?;
     let image = image::load_from_memory(bytes)
         .inspect_err(|error| log::debug!("cannot decode a cover: {error}"))
@@ -389,7 +412,40 @@ pub fn decode(bytes: &[u8]) -> Option<ColorImage> {
         )
         .to_rgba8();
     let size = [square.width() as usize, square.height() as usize];
-    Some(ColorImage::from_rgba_unmultiplied(size, square.as_raw()))
+    let colour = deep_colour(square.pixels().map(|pixel| pixel.0));
+    Some(Decoded {
+        image: ColorImage::from_rgba_unmultiplied(size, square.as_raw()),
+        colour,
+    })
+}
+
+/// The main colour of some pixels (an average that favours saturated pixels), made deep:
+/// saturated but dark, so that white text stays readable on it.
+pub fn deep_colour(pixels: impl Iterator<Item = [u8; 4]>) -> Color32 {
+    let (mut r, mut g, mut b, mut total) = (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32);
+    for [pr, pg, pb, _] in pixels {
+        let (fr, fg, fb) = (f32::from(pr), f32::from(pg), f32::from(pb));
+        let max = fr.max(fg).max(fb);
+        let min = fr.min(fg).min(fb);
+        let weight = 0.1 + (max - min) / 255.0;
+        r += fr * weight;
+        g += fg * weight;
+        b += fb * weight;
+        total += weight;
+    }
+    if total <= 0.0 {
+        return Color32::BLACK;
+    }
+    let average = egui::Rgba::from_srgba_unmultiplied(
+        (r / total) as u8,
+        (g / total) as u8,
+        (b / total) as u8,
+        255,
+    );
+    let mut hsva = egui::ecolor::HsvaGamma::from(average);
+    hsva.s = hsva.s.clamp(0.45, 0.85);
+    hsva.v = 0.36;
+    Color32::from(hsva)
 }
 
 #[cfg(test)]
@@ -400,8 +456,14 @@ mod tests {
     #[test]
     fn only_real_images_are_decoded() {
         let png = crate::fixture::cover_bytes(100.0, 0, 50, ImageFormat::Png).unwrap();
-        let image = decode(&png).unwrap();
-        assert_eq!(image.resolution(), [COVER_PIXELS as usize; 2]);
+        let decoded = decode(&png).unwrap();
+        assert_eq!(decoded.image.resolution(), [COVER_PIXELS as usize; 2]);
+        let [r, g, b, _] = decoded.colour.to_array();
+        assert!(
+            r.max(g).max(b) < 110,
+            "the colour is deep: {:?}",
+            decoded.colour
+        );
         assert!(decode(b"<svg xmlns='http://www.w3.org/2000/svg'/>").is_none());
         assert!(decode(b"\x89PNG\r\n\x1a\nbut broken").is_none());
         assert!(decode(b"").is_none());

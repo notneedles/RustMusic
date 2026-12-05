@@ -9,7 +9,7 @@ use eframe::egui::{
 };
 
 use crate::covers::Cover;
-use crate::theme::{CARD_RADIUS, Palette};
+use crate::theme::{Palette, Weight, font};
 
 /// The icons of the player.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +33,7 @@ pub enum Icon {
     Note,
     Folder,
     Up,
+    Search,
 }
 
 /// A point of `rect` given in fractions of its size.
@@ -244,6 +245,10 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 stroke,
             );
         }
+        Icon::Search => {
+            painter.circle_stroke(at(rect, 0.44, 0.44), rect.width() * 0.27, stroke);
+            polyline(painter, rect, &[(0.64, 0.64), (0.86, 0.86)], stroke);
+        }
         Icon::Folder => {
             let tab = Rect::from_min_max(at(rect, 0.12, 0.24), at(rect, 0.46, 0.4));
             let body = Rect::from_min_max(at(rect, 0.12, 0.32), at(rect, 0.88, 0.78));
@@ -256,68 +261,117 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
 /// How an icon button looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum IconLook {
-    /// Icon only, a soft circle on hover.
+    /// A grey glyph, brighter on hover.
     #[default]
     Plain,
-    /// A filled accent circle (the play button).
-    Accent,
-    /// An accent-coloured icon with a dot under it (a mode that is on).
+    /// A white glyph (the transport buttons), dimmer on hover.
+    Strong,
+    /// An accent glyph with a dot under it (a mode that is on).
     On,
 }
 
-/// A round button showing `icon`, named `label` for screen readers and tests, with `label` as
-/// its tooltip.
+/// A borderless button showing `icon`, named `label` for screen readers and tests, with `label`
+/// as its tooltip.
 pub fn icon_button(ui: &mut Ui, icon: Icon, label: &str, size: f32, look: IconLook) -> Response {
+    icon_button_scaled(ui, icon, label, size, 0.56, look)
+}
+
+/// Like [`icon_button`], with the glyph taking `scale` of the button.
+pub fn icon_button_scaled(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    size: f32,
+    scale: f32,
+    look: IconLook,
+) -> Response {
     let palette = palette(ui);
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         let hovered = response.hovered() && ui.is_enabled();
-        let icon_colour = match look {
-            IconLook::Accent => {
-                let fill = if hovered {
-                    palette.accent.gamma_multiply(1.12)
-                } else {
-                    palette.accent
-                };
-                painter.circle_filled(rect.center(), size / 2.0, fill);
-                palette.on_accent
-            }
-            IconLook::On => palette.accent,
+        let colour = match look {
+            _ if !ui.is_enabled() => palette.faint_text.gamma_multiply(0.6),
+            IconLook::On => palette.accent_text,
+            IconLook::Strong if hovered => palette.text.gamma_multiply(0.75),
+            IconLook::Strong => palette.text,
             IconLook::Plain if hovered => palette.text,
             IconLook::Plain => palette.weak_text,
         };
-        if hovered && look != IconLook::Accent {
-            painter.circle_filled(rect.center(), size / 2.0, palette.raised);
+        if hovered && look == IconLook::Plain {
+            painter.circle_filled(rect.center(), size / 2.0, palette.hover);
         }
-        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(size * 0.5));
-        let icon_colour = if ui.is_enabled() {
-            icon_colour
-        } else {
-            palette.faint_text
-        };
-        paint_icon(painter, icon_rect, icon, icon_colour);
+        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(size * scale));
+        paint_icon(painter, icon_rect, icon, colour);
         if look == IconLook::On {
             painter.circle_filled(
-                pos2(rect.center().x, rect.bottom() - 2.0),
-                2.0,
-                palette.accent,
+                pos2(rect.center().x, rect.bottom() - 1.5),
+                1.8,
+                palette.accent_text,
             );
         }
     }
     response.on_hover_text(label)
 }
 
-/// A filled button in the accent colour, for the main action of a page.
-pub fn accent_button(ui: &mut Ui, text: &str) -> Response {
+/// A rounded pill button: the main action of a page (accent fill, `primary`) or a secondary
+/// one (raised fill, accent text). It shows `text` (and `icon`) and is named `label`.
+pub fn pill_button(
+    ui: &mut Ui,
+    icon: Option<Icon>,
+    text: &str,
+    label: &str,
+    primary: bool,
+) -> Response {
     let palette = palette(ui);
-    ui.add(
-        egui::Button::new(egui::RichText::new(text).color(palette.on_accent).strong())
-            .fill(palette.accent)
-            .corner_radius(CornerRadius::same(19))
-            .min_size(vec2(150.0, 38.0)),
-    )
+    let enabled = ui.is_enabled();
+    let (fill, colour) = if primary {
+        (palette.accent, palette.on_accent)
+    } else {
+        (palette.raised2, palette.accent_text)
+    };
+    let font = font(Weight::Semibold, 15.0);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, colour);
+    let icon_width = if icon.is_some() { 22.0 } else { 0.0 };
+    let width = (galley.size().x + icon_width + 44.0).max(128.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 40.0), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let fill = if !enabled {
+            fill.gamma_multiply(0.4)
+        } else if response.hovered() {
+            fill.gamma_multiply(if primary { 1.12 } else { 1.25 })
+        } else {
+            fill
+        };
+        painter.rect_filled(rect, CornerRadius::same(20), fill);
+        let content = galley.size().x + icon_width;
+        let mut x = rect.center().x - content / 2.0;
+        let colour = if enabled {
+            colour
+        } else {
+            colour.gamma_multiply(0.5)
+        };
+        if let Some(icon) = icon {
+            let icon_rect =
+                Rect::from_center_size(pos2(x + 7.0, rect.center().y), Vec2::splat(14.0));
+            paint_icon(painter, icon_rect, icon, colour);
+            x += icon_width;
+        }
+        painter.galley(
+            pos2(x, rect.center().y - galley.size().y / 2.0),
+            galley,
+            colour,
+        );
+    }
+    response
+}
+
+/// The main button of a page, in the accent colour.
+pub fn accent_button(ui: &mut Ui, text: &str) -> Response {
+    pill_button(ui, None, text, text, true)
 }
 
 /// The palette of the theme in use.
@@ -358,9 +412,25 @@ pub fn paint_line(
     height
 }
 
+/// A soft shadow under a rounded rectangle.
+pub fn paint_shadow(painter: &Painter, rect: Rect, radius: u8, blur: u8, palette: &Palette) {
+    let shadow = egui::Shadow {
+        offset: [0, (blur / 3) as i8],
+        blur,
+        spread: 0,
+        color: palette.shadow,
+    };
+    painter.add(shadow.as_shape(rect, CornerRadius::same(radius)));
+}
+
 /// Paints a cover in `rect`: the image when it is ready, otherwise a placeholder with a note.
+/// Large covers get a soft shadow; every cover gets a one-pixel inner hairline.
 pub fn paint_cover(ui: &Ui, rect: Rect, cover: Cover, radius: u8) {
     let palette = palette(ui);
+    let painter = ui.painter();
+    if rect.width() >= 100.0 {
+        paint_shadow(painter, rect, radius, 18, &palette);
+    }
     match cover {
         Cover::Ready(texture) => {
             egui::Image::from_texture(texture)
@@ -368,14 +438,19 @@ pub fn paint_cover(ui: &Ui, rect: Rect, cover: Cover, radius: u8) {
                 .paint_at(ui, rect);
         }
         Cover::Loading | Cover::Missing => {
-            let painter = ui.painter();
             painter.rect_filled(rect, CornerRadius::same(radius), palette.placeholder);
             if cover == Cover::Missing {
-                let icon = Rect::from_center_size(rect.center(), rect.size() * 0.36);
+                let icon = Rect::from_center_size(rect.center(), rect.size() * 0.34);
                 paint_icon(painter, icon, Icon::Note, palette.faint_text);
             }
         }
     }
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(radius),
+        Stroke::new(1.0, palette.separator),
+        StrokeKind::Inside,
+    );
 }
 
 /// A clickable full-width row of the given height; the caller paints it. Named `label`.
@@ -388,23 +463,181 @@ pub fn row(ui: &mut Ui, height: f32, label: &str, selected: bool) -> (Rect, Resp
         let fill = if selected {
             Some(palette.selected)
         } else if response.hovered() {
-            Some(palette.raised)
+            Some(palette.hover)
         } else {
             None
         };
         if let Some(fill) = fill {
-            ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+            ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
         }
     }
     (rect, response)
 }
 
-/// A thin rounded frame line around `rect`.
-pub fn outline(painter: &Painter, rect: Rect, colour: Color32) {
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(CARD_RADIUS),
-        Stroke::new(1.0, colour),
-        StrokeKind::Inside,
+/// A hairline under a row, inset from the left.
+pub fn row_hairline(painter: &Painter, rect: Rect, inset: f32, palette: &Palette) {
+    painter.hline(
+        (rect.left() + inset)..=(rect.right() - 8.0),
+        rect.bottom() - 0.5,
+        Stroke::new(1.0, palette.separator),
     );
+}
+
+/// A small grey upper-case label (11 pt semibold, a little letter spacing). It is named
+/// `text` as written, so that screen readers and tests see the words, not the capitals.
+pub fn caption(ui: &mut Ui, text: &str) -> Response {
+    let palette = palette(ui);
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        &text.to_uppercase(),
+        0.0,
+        egui::text::TextFormat {
+            font_id: font(Weight::Semibold, 11.0),
+            extra_letter_spacing: 0.7,
+            color: palette.weak_text,
+            ..Default::default()
+        },
+    );
+    let galley = ui.painter().layout_job(job);
+    let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    ui.painter().galley(rect.min, galley, palette.weak_text);
+    response
+}
+
+/// A thin rounded progress line with a knob that shows on hover or drag. `value` is changed
+/// by clicking or dragging; the response reports `changed`, `dragged` and `drag_stopped`.
+pub fn thin_slider(
+    ui: &mut Ui,
+    width: f32,
+    value: &mut f32,
+    max: f32,
+    label: &str,
+    enabled: bool,
+) -> Response {
+    let palette = palette(ui);
+    let sense = if enabled {
+        Sense::click_and_drag()
+    } else {
+        Sense::hover()
+    };
+    let (rect, mut response) = ui.allocate_exact_size(vec2(width, 18.0), sense);
+    let max = max.max(f32::EPSILON);
+    if enabled
+        && (response.dragged() || response.clicked())
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        let fraction = ((pointer.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
+        let new_value = fraction * max;
+        if (new_value - *value).abs() > f32::EPSILON {
+            *value = new_value;
+            response.mark_changed();
+        }
+    }
+    let shown = f64::from(*value);
+    response.widget_info(|| WidgetInfo::slider(enabled, shown, label));
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let track = Rect::from_center_size(rect.center(), vec2(rect.width(), 3.0));
+        painter.rect_filled(track, CornerRadius::same(2), palette.raised2);
+        let fraction = (*value / max).clamp(0.0, 1.0);
+        let filled = Rect::from_min_max(
+            track.min,
+            pos2(track.left() + track.width() * fraction, track.bottom()),
+        );
+        let active = enabled && (response.hovered() || response.dragged());
+        let fill = if active {
+            palette.accent
+        } else {
+            palette.text.gamma_multiply(0.85)
+        };
+        if enabled {
+            painter.rect_filled(filled, CornerRadius::same(2), fill);
+        }
+        if active {
+            painter.circle_filled(pos2(filled.right(), track.center().y), 6.0, palette.text);
+        }
+    }
+    response
+}
+
+/// A pill switch, on or off; the whole `width` (with the text on the left) can be clicked.
+/// Named `label` as a check box.
+pub fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
+    let palette = palette(ui);
+    let width = ui.available_width();
+    let (rect, mut response) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    let state = *on;
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, state, label));
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.text(
+            pos2(rect.left(), rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            font(Weight::Regular, 14.5),
+            palette.text,
+        );
+        let track =
+            Rect::from_center_size(pos2(rect.right() - 26.0, rect.center().y), vec2(50.0, 30.0));
+        let fill = if state {
+            palette.accent
+        } else {
+            palette.raised2
+        };
+        painter.rect_filled(track, CornerRadius::same(15), fill);
+        let knob_x = if state {
+            track.right() - 15.0
+        } else {
+            track.left() + 15.0
+        };
+        painter.circle_filled(pos2(knob_x, track.center().y), 12.5, Color32::WHITE);
+    }
+    response
+}
+
+/// A segmented control: one segment per option, the chosen one raised. Each segment is a
+/// button named after its text. Returns the option clicked, if any.
+pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, options: &[(T, &str)], chosen: T) -> Option<T> {
+    let palette = palette(ui);
+    let segment = 96.0;
+    let count = options.len() as f32;
+    let (rect, _) = ui.allocate_exact_size(vec2(segment * count + 4.0, 32.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(9), palette.raised2);
+    let mut clicked = None;
+    for (index, (value, text)) in options.iter().enumerate() {
+        let cell = Rect::from_min_size(
+            rect.min + vec2(2.0 + segment * index as f32, 2.0),
+            vec2(segment, 28.0),
+        );
+        let response = ui.interact(cell, ui.scope_id().with(("segment", *text)), Sense::click());
+        let selected = *value == chosen;
+        response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, *text));
+        let painter = ui.painter();
+        if selected {
+            paint_shadow(painter, cell, 7, 4, &palette);
+            let fill = if ui.visuals().dark_mode {
+                Color32::from_rgb(0x63, 0x63, 0x66)
+            } else {
+                Color32::WHITE
+            };
+            painter.rect_filled(cell, CornerRadius::same(7), fill);
+        }
+        painter.text(
+            cell.center(),
+            Align2::CENTER_CENTER,
+            *text,
+            font(Weight::Medium, 13.5),
+            palette.text,
+        );
+        if response.clicked() {
+            clicked = Some(*value);
+        }
+    }
+    clicked
 }

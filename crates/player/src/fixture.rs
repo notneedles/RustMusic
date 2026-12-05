@@ -84,9 +84,9 @@ pub fn write_track(path: &Path, spec: &TrackSpec<'_>) -> Result<(), String> {
 /// A generated square cover: a diagonal gradient between two colours of the given hue, with a
 /// pattern chosen by `style`.
 pub fn cover_image(hue: f32, style: usize, size: u32) -> RgbImage {
-    let base = hsv(hue, 0.55, 0.85);
-    let deep = hsv(hue + 35.0, 0.75, 0.30);
-    let light = hsv(hue - 20.0, 0.25, 0.97);
+    let base = hsv(hue, 0.82, 0.72);
+    let deep = hsv(hue + 40.0, 0.9, 0.18);
+    let light = hsv(hue - 25.0, 0.45, 0.98);
     let size_f = size.max(1) as f32;
     RgbImage::from_fn(size, size, |x, y| {
         let (fx, fy) = (x as f32 / size_f, y as f32 / size_f);

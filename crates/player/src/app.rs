@@ -582,6 +582,20 @@ impl PlayerApp {
         self.selection = Some((list.clone(), index));
     }
 
+    /// Switches shuffle on and plays `list` from a random track.
+    pub fn play_shuffled(&mut self, list: &ListId) {
+        let tracks = self.list_tracks(list);
+        if tracks.is_empty() {
+            return;
+        }
+        if !self.playback.shuffle() {
+            self.toggle_shuffle();
+        }
+        let start = Rng::from_time().below(tracks.len());
+        self.playback.play_list(tracks, start);
+        self.selection = Some((list.clone(), start));
+    }
+
     pub(crate) fn select(&mut self, list: &ListId, index: usize) {
         self.selection = Some((list.clone(), index));
     }
