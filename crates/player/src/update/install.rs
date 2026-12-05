@@ -116,12 +116,30 @@ impl Staging {
 
 impl Drop for Staging {
     fn drop(&mut self) {
-        if let Err(error) = fs::remove_dir_all(&self.path)
+        if let Err(error) = retrying(|| fs::remove_dir_all(&self.path))
             && error.kind() != io::ErrorKind::NotFound
         {
             log::warn!("cannot remove {}: {error}", self.path.display());
         }
     }
+}
+
+/// Runs `step`, and on Windows tries again a few times when it fails: a program that has just
+/// run (the check of the new version), or a file that was just written, can stay held for a
+/// moment there (by the system or a virus scanner).
+fn retrying(mut step: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    let attempts = if cfg!(windows) { 10 } else { 1 };
+    let mut result = step();
+    for _ in 1..attempts {
+        match &result {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                std::thread::sleep(Duration::from_millis(200));
+                result = step();
+            }
+            _ => break,
+        }
+    }
+    result
 }
 
 /// Why no staging folder was made.
@@ -303,8 +321,8 @@ pub fn swap(current: &Path, new: &Path) -> Result<(), SwapError> {
             ))
         });
     }
-    if let Err(error) = fs::rename(new, current) {
-        return Err(match fs::rename(&old, current) {
+    if let Err(error) = retrying(|| fs::rename(new, current)) {
+        return Err(match retrying(|| fs::rename(&old, current)) {
             Ok(()) => SwapError::Failed(format!("the new version cannot be put in place: {error}")),
             Err(back) => {
                 log::error!(
@@ -471,7 +489,7 @@ mod tests {
 
         // The next start removes the old bundle.
         let removed = clean_leftovers(&bundle, SystemTime::now());
-        assert_eq!(removed, [old.clone()]);
+        assert_eq!(removed, std::slice::from_ref(&old));
         assert!(!old.exists());
         assert!(bundle.join("Contents/MacOS/rustmusic").exists());
     }
@@ -530,7 +548,7 @@ mod tests {
         assert!(program.exists());
         // An old one is removed.
         let removed = clean_leftovers(&program, SystemTime::now() + 2 * HOUR);
-        assert_eq!(removed, [staging.clone()]);
+        assert_eq!(removed, std::slice::from_ref(&staging));
         assert!(!staging.exists());
         // Nothing left: nothing to do.
         assert!(clean_leftovers(&program, SystemTime::now()).is_empty());

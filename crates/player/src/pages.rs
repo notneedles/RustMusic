@@ -2197,7 +2197,7 @@ impl PlayerApp {
         let palette = Palette::of(self.settings.theme);
         let mut restart = false;
         let mut later = false;
-        let shown = egui::Area::new(Id::new("update-notice"))
+        let shown = egui::Area::new(Id::unique("update-notice"))
             .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -PILL_SPACE - 14.0))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {

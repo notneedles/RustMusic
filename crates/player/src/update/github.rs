@@ -125,14 +125,13 @@ pub fn digest_sha256(digest: Option<&str>) -> Result<Option<[u8; 32]>, String> {
 
 /// 64 hexadecimal digits.
 fn parse_sha256(hex: &str) -> Option<[u8; 32]> {
-    let bytes = hex.as_bytes();
-    if bytes.len() != 64 {
+    if hex.len() != 64 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
     let mut sum = [0u8; 32];
-    for (byte, pair) in sum.iter_mut().zip(bytes.chunks_exact(2)) {
-        let text = std::str::from_utf8(pair).ok()?;
-        *byte = u8::from_str_radix(text, 16).ok()?;
+    for (index, byte) in sum.iter_mut().enumerate() {
+        let pair = hex.get(index * 2..index * 2 + 2)?;
+        *byte = u8::from_str_radix(pair, 16).ok()?;
     }
     Some(sum)
 }
