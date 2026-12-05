@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 uses version numbers of the form `MAJOR.MINOR.PATCH`. Versions before 3.0.0 were development
 versions without a changelog.
 
+## [5.4.1] - 2026-12-06
+
+The Discord card shows the album and its cover far more often. The server, its routes and its
+answers are unchanged.
+
+### Changed
+
+- The Discord card shows the album's title under the artist and when someone points at the
+  cover, instead of "RustMusic"; a track without an album shows no third line.
+- A new track waits up to three seconds for its cover before Discord is told, so the logo no
+  longer flashes before the cover.
+- Covers for Discord are also found through the track itself: for a track without an album,
+  or when no version of its album has a cover, MusicBrainz is asked for the recording and the
+  albums it appears on are tried. Albums that 5.4.0 found without a cover are asked once more.
+
+### Fixed
+
+- When MusicBrainz knew several versions of an album, only the first was asked for a cover in
+  the Cover Art Archive, so the logo showed even when another version had a cover. Now each
+  version is tried in turn (the first five).
+
 ## [5.4.0] - 2026-12-05
 
 Discord Rich Presence: while a track plays, your Discord profile shows it. The server, its
@@ -528,6 +549,7 @@ albums and artists stay the ones of the 2.x versions, but several answers change
   (`RUSTMUSIC_HOST`) to serve other host names.
 - `GET /` returns a different welcome message and a `version` field.
 
+[5.4.1]: https://github.com/notneedles/RustMusic/releases/tag/5.4.1
 [5.4.0]: https://github.com/notneedles/RustMusic/releases/tag/5.4.0
 [5.3.2]: https://github.com/notneedles/RustMusic/releases/tag/5.3.2
 [5.3.1]: https://github.com/notneedles/RustMusic/releases/tag/5.3.1
