@@ -513,6 +513,65 @@ impl OnlineClient {
         self.try_cover(artist, album).await.ok().flatten()
     }
 
+    /// The release group of the album on MusicBrainz, remembered for a while: `Ok(None)` when
+    /// none matches confidently.
+    async fn release_group(
+        &self,
+        artist: &str,
+        album: &str,
+    ) -> Result<Option<String>, Unavailable> {
+        let key = cache_key(&[artist, album]);
+        if let Some(cached) = self.release_groups.get(&key) {
+            return Ok(cached);
+        }
+        let found = self.find_release_group(artist, album).await?;
+        let ttl = if found.is_some() {
+            limits::FOUND_TTL
+        } else {
+            limits::NOT_FOUND_TTL
+        };
+        self.release_groups.insert(key, found.clone(), ttl);
+        Ok(found)
+    }
+
+    /// The web address of the album's front cover in the Cover Art Archive (the 500-pixel
+    /// thumbnail of its release group), for showing it elsewhere: `Ok(None)` when MusicBrainz
+    /// does not know the album or the archive has no front cover for it, `Err` when the
+    /// services could not be reached. Whether the cover exists is asked with a `HEAD` request,
+    /// so the picture itself is not downloaded.
+    pub async fn try_cover_url(
+        &self,
+        artist: &str,
+        album: &str,
+    ) -> Result<Option<String>, Unavailable> {
+        const SERVICE: &str = "Cover Art Archive";
+        let Some(release_group) = self.release_group(artist, album).await? else {
+            return Ok(None);
+        };
+        if self.backoff.is_active() {
+            return Err(Unavailable);
+        }
+        let url = endpoint(
+            &self.coverart_url,
+            &["release-group", &release_group, COVER_SIZE],
+        )?;
+        let response = self
+            .http
+            .head(url.clone())
+            .send()
+            .await
+            .map_err(|error| self.network_failure(SERVICE, &error))?;
+        let status = response.status();
+        if status == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            log::warn!("{SERVICE} answered {status}");
+            return Err(Unavailable);
+        }
+        Ok(Some(url.to_string()))
+    }
+
     /// The front cover of the album: `Ok(None)` when the services answered that there is
     /// none, `Err` when they could not be reached (so that a caller keeping answers on disk
     /// does not take a network failure for "no cover").
@@ -521,21 +580,7 @@ impl OnlineClient {
         artist: &str,
         album: &str,
     ) -> Result<Option<Arc<CoverImage>>, Unavailable> {
-        let key = cache_key(&[artist, album]);
-        let release_group = match self.release_groups.get(&key) {
-            Some(cached) => cached,
-            None => {
-                let found = self.find_release_group(artist, album).await?;
-                let ttl = if found.is_some() {
-                    limits::FOUND_TTL
-                } else {
-                    limits::NOT_FOUND_TTL
-                };
-                self.release_groups.insert(key, found.clone(), ttl);
-                found
-            }
-        };
-        let Some(release_group) = release_group else {
+        let Some(release_group) = self.release_group(artist, album).await? else {
             return Ok(None);
         };
 
@@ -1050,5 +1095,129 @@ mod tests {
         assert!(backoff.is_active());
         tokio::time::advance(OFFLINE_PAUSE + SECOND).await;
         assert!(!backoff.is_active());
+    }
+
+    mod cover_address {
+        use super::super::*;
+        use serde_json::json;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        const GROUP: &str = "33333333-0000-4000-8000-000000000001";
+
+        async fn client_with(server: &MockServer, groups: serde_json::Value) -> OnlineClient {
+            Mock::given(method("GET"))
+                .and(path("/ws/2/release-group"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "created": "2026-12-05T00:00:00.000Z",
+                    "count": 1,
+                    "offset": 0,
+                    "release-groups": groups,
+                })))
+                .mount(server)
+                .await;
+            let base = Url::parse(&format!("{}/ws/2", server.uri())).unwrap();
+            let caa = Url::parse(&format!("{}/caa", server.uri())).unwrap();
+            OnlineClient::new(base, caa).unwrap()
+        }
+
+        fn northern_lights() -> serde_json::Value {
+            json!([{
+                "id": GROUP, "score": 100, "title": "Northern Lights", "primary-type": "Album",
+                "artist-credit": [{ "name": "Aurora Fields", "artist": {
+                    "id": "44444444-0000-4000-8000-000000000001", "name": "Aurora Fields" } }]
+            }])
+        }
+
+        async fn requests(server: &MockServer) -> Vec<(String, String)> {
+            server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .map(|request| (request.method.to_string(), request.url.path().to_owned()))
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn the_address_of_a_known_front_cover_is_given_without_downloading_it() {
+            let server = MockServer::start().await;
+            let client = client_with(&server, northern_lights()).await;
+            Mock::given(method("HEAD"))
+                .and(path(format!("/caa/release-group/{GROUP}/front-500")))
+                .respond_with(ResponseTemplate::new(200))
+                .mount(&server)
+                .await;
+            let address = client
+                .try_cover_url("Aurora Fields", "Northern Lights")
+                .await
+                .unwrap();
+            assert_eq!(
+                address,
+                Some(format!(
+                    "{}/caa/release-group/{GROUP}/front-500",
+                    server.uri()
+                ))
+            );
+            let asked = requests(&server).await;
+            assert!(
+                asked
+                    .iter()
+                    .all(|(verb, path)| !(verb == "GET" && path.starts_with("/caa"))),
+                "{asked:?}"
+            );
+            // Asked again: the release group is remembered.
+            client
+                .try_cover_url("Aurora Fields", "Northern Lights")
+                .await
+                .unwrap();
+            let searches = requests(&server)
+                .await
+                .iter()
+                .filter(|(_, path)| path == "/ws/2/release-group")
+                .count();
+            assert_eq!(searches, 1);
+        }
+
+        #[tokio::test]
+        async fn no_front_cover_or_an_unknown_album_gives_none() {
+            let server = MockServer::start().await;
+            let client = client_with(&server, northern_lights()).await;
+            Mock::given(method("HEAD"))
+                .respond_with(ResponseTemplate::new(404))
+                .mount(&server)
+                .await;
+            assert_eq!(
+                client
+                    .try_cover_url("Aurora Fields", "Northern Lights")
+                    .await
+                    .unwrap(),
+                None
+            );
+            // A different album: MusicBrainz's only answer does not match it.
+            assert_eq!(
+                client
+                    .try_cover_url("Aurora Fields", "Somewhere Else")
+                    .await
+                    .unwrap(),
+                None
+            );
+        }
+
+        #[tokio::test]
+        async fn a_server_error_is_not_taken_for_no_cover() {
+            let server = MockServer::start().await;
+            let client = client_with(&server, northern_lights()).await;
+            Mock::given(method("HEAD"))
+                .respond_with(ResponseTemplate::new(500))
+                .mount(&server)
+                .await;
+            assert_eq!(
+                client
+                    .try_cover_url("Aurora Fields", "Northern Lights")
+                    .await,
+                Err(Unavailable)
+            );
+        }
     }
 }
