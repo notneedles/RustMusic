@@ -337,6 +337,8 @@ pub struct PlayerApp {
     pub(crate) queue_drag: Option<(usize, usize)>,
     /// Where the sidebar was drawn in the last frame, if it was.
     pub(crate) sidebar_rect: Option<egui::Rect>,
+    /// Where the queue panel was drawn in the last frame, if it was.
+    pub(crate) queue_rect: Option<egui::Rect>,
     /// Looking for new versions and installing them.
     pub(crate) updates: Updates,
 }
@@ -418,6 +420,7 @@ impl PlayerApp {
             save_schedule: SaveSchedule::default(),
             queue_drag: None,
             sidebar_rect: None,
+            queue_rect: None,
             updates: Updates::new(options.updates_allowed, Instant::now()),
         };
         if let Some(warning) = warning {
@@ -571,6 +574,11 @@ impl PlayerApp {
     /// Where the sidebar was drawn in the last frame (none on the welcome screen).
     pub fn sidebar_rect(&self) -> Option<egui::Rect> {
         self.sidebar_rect
+    }
+
+    /// Where the queue panel was drawn in the last frame, if it is open.
+    pub fn queue_rect(&self) -> Option<egui::Rect> {
+        self.queue_rect
     }
 
     /// Shows or hides the queue panel.
@@ -1145,6 +1153,7 @@ impl PlayerApp {
         self.before_frame(&ctx);
 
         self.sidebar_rect = None;
+        self.queue_rect = None;
         if self.library.is_none() && self.loader.is_none() {
             self.welcome(ui);
         } else {

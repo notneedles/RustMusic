@@ -105,10 +105,6 @@ impl Palette {
 
 /// Rounding of album covers in grids and shelves.
 pub const CARD_RADIUS: u8 = 10;
-/// Rounding of the floating panels (the sidebar and the queue).
-pub const PANEL_RADIUS: u8 = 14;
-/// Space between the floating panels and the edges of the window.
-pub const PANEL_INSET: i8 = 8;
 /// How opaque the floating player is (egui cannot blur what is behind it).
 pub const PILL_OPACITY: f32 = 0.96;
 

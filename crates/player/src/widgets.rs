@@ -466,25 +466,12 @@ pub fn paint_shadow(painter: &Painter, rect: Rect, radius: u8, blur: u8, palette
     painter.add(shadow.as_shape(rect, CornerRadius::same(radius)));
 }
 
-/// Paints a side panel that fills its side of the window (the sidebar): a flat surface, with a
-/// one-pixel line in the separator colour along `edge_x`, its side facing the page.
+/// Paints a side panel that fills its side of the window (the sidebar, the queue): a flat
+/// surface, with a one-pixel line in the separator colour along `edge_x`, its side facing the
+/// page.
 pub fn paint_side_panel(painter: &Painter, rect: Rect, edge_x: f32, palette: &Palette) {
     painter.rect_filled(rect, CornerRadius::ZERO, palette.surface);
     painter.vline(edge_x, rect.y_range(), Stroke::new(1.0, palette.separator));
-}
-
-/// Paints a floating panel (the sidebar, the queue): a rounded surface with a hairline border
-/// and a soft shadow.
-pub fn paint_panel(painter: &Painter, rect: Rect, palette: &Palette) {
-    let radius = CornerRadius::same(crate::theme::PANEL_RADIUS);
-    paint_shadow(painter, rect, crate::theme::PANEL_RADIUS, 24, palette);
-    painter.rect_filled(rect, radius, palette.surface);
-    painter.rect_stroke(
-        rect,
-        radius,
-        Stroke::new(1.0, palette.separator),
-        StrokeKind::Inside,
-    );
 }
 
 /// Paints a cover in `rect`: the image when it is ready, otherwise a placeholder with a note.

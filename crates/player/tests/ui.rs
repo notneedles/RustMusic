@@ -1412,3 +1412,28 @@ fn the_sidebar_fills_the_left_side_of_the_window() {
         );
     }
 }
+
+#[test]
+fn the_queue_panel_fills_the_right_side_of_the_window() {
+    let (_fixture, mut harness, _log) = loaded();
+    button(&harness, "Show the queue").click();
+    harness.run_ok();
+    for size in [egui::vec2(1280.0, 800.0), egui::vec2(900.0, 600.0)] {
+        harness.set_size(size);
+        harness.run_ok();
+        let rect = harness.state().queue_rect().unwrap();
+        assert!(same(rect.right(), size.x), "{size:?}: {rect:?}");
+        assert!(same(rect.top(), 0.0), "{size:?}: {rect:?}");
+        assert!(same(rect.bottom(), size.y), "{size:?}: {rect:?}");
+        assert!(same(rect.width(), 328.0), "{size:?}: {rect:?}");
+        // The page lies between the two panels, under neither.
+        let sidebar = harness.state().sidebar_rect().unwrap();
+        assert!(sidebar.right() <= rect.left(), "{sidebar:?} {rect:?}");
+        let title = harness.get_by_label("Playing Next").rect();
+        assert!(title.left() >= rect.left() + 13.5, "{size:?}: {title:?}");
+        assert!(title.top() >= 26.0, "{size:?}: {title:?}");
+    }
+    button(&harness, "Hide the queue").click();
+    harness.run_ok();
+    assert!(harness.state().queue_rect().is_none());
+}

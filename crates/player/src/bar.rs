@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use eframe::egui::{
-    self, Align, CornerRadius, Frame, Id, Layout, Margin, Popup, Rect, RichText, Role, ScrollArea,
-    Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
+    self, Align, CornerRadius, Frame, Id, Layout, Popup, Rect, RichText, Role, ScrollArea, Sense,
+    Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 use rustmusic_core::models::Track;
 
@@ -13,7 +13,7 @@ use crate::formats::{format_seconds, group_thousands};
 use crate::pages::track_cover_request;
 use crate::playback::Status;
 use crate::queue::RepeatMode;
-use crate::theme::{PANEL_INSET, PILL_OPACITY, Weight, font};
+use crate::theme::{PILL_OPACITY, Weight, font};
 use crate::views::track_artist;
 use crate::widgets::{self, Icon, IconLook};
 
@@ -29,8 +29,15 @@ const PILL_MAX_WIDTH: f32 = 760.0;
 const PILL_COMPACT: f32 = 600.0;
 /// Below this width shuffle, repeat and mute are left out too.
 const PILL_TINY: f32 = 470.0;
-/// Width of the queue panel (without the space around it).
-const QUEUE_WIDTH: f32 = 320.0;
+/// Width the queue panel takes from the window (the same as when it was a panel of 320 points
+/// floating 8 points from the edges).
+const QUEUE_WIDTH: f32 = 328.0;
+/// Space between the queue's content and the window's right edge, and its top and bottom
+/// edges (where the content was when the panel floated: 8 points of gap and 14 or 18 points
+/// of padding).
+const QUEUE_MARGIN: Vec2 = vec2(22.0, 26.0);
+/// Space between the queue's content and its page side.
+const QUEUE_MARGIN_LEFT: f32 = 14.0;
 /// Height of a queue row.
 const QUEUE_ROW: f32 = 54.0;
 
@@ -408,28 +415,28 @@ impl PlayerApp {
         }
     }
 
-    /// The queue: a floating panel on the right, like the sidebar. Upcoming tracks can be
+    /// The queue: a panel that fills the right side of the window, like the sidebar on the
+    /// left. Upcoming tracks can be
     /// removed (the cross on a row, or its menu), cleared, moved to the top (its menu) and
     /// reordered by dragging a row.
     pub(crate) fn queue_panel(&mut self, ui: &mut Ui) {
         let mut action: Option<(usize, RowAction)> = None;
         let mut clear = false;
-        let inset = PANEL_INSET;
         egui::Panel::right("queue")
-            .exact_size(QUEUE_WIDTH + f32::from(inset))
+            .exact_size(QUEUE_WIDTH)
             .resizable(false)
             .show_separator_line(false)
-            .frame(Frame::new().inner_margin(Margin {
-                left: 0,
-                right: inset,
-                top: inset,
-                bottom: inset,
-            }))
+            .frame(Frame::new())
             .show(ui, |ui| {
                 let palette = widgets::palette(ui);
                 let panel = ui.max_rect();
-                widgets::paint_panel(ui.painter(), panel, &palette);
-                let inner = panel.shrink2(vec2(14.0, 18.0));
+                self.queue_rect = Some(panel);
+                // The hairline is the first pixel column of the panel, on its page side.
+                widgets::paint_side_panel(ui.painter(), panel, panel.left() + 0.5, &palette);
+                let inner = Rect::from_min_max(
+                    panel.min + vec2(QUEUE_MARGIN_LEFT, QUEUE_MARGIN.y),
+                    panel.max - QUEUE_MARGIN,
+                );
                 ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
                     ui.label(
                         RichText::new("Playing Next")
