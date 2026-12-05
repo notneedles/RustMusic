@@ -1,24 +1,40 @@
 # RustMusic
 
-RustMusic is a small HTTP API server. It scans a folder of music files on the computer it runs
-on, reads the artist and title tags of each file, looks each track up on the Spotify Web API and
-answers with the matched tracks, albums and artists as JSON.
+<img src="assets/icon.png" alt="RustMusic icon" width="128">
+
+RustMusic is a small local music library server. It reads a folder of music files on the
+computer it runs on and serves their tags, their cover images and the files themselves over
+HTTP: tracks, albums and artists as JSON, covers as images, and audio that a browser can play
+and seek.
+
+Everything essential comes from the music files themselves, so RustMusic works fully offline
+and needs no key and no account. When online extras are on and the computer is online, it can
+also fetch a missing album cover from the [Cover Art Archive](https://coverartarchive.org) and
+look up details of a track on [MusicBrainz](https://musicbrainz.org), two free services that
+need no account either (see [Online extras](#online-extras)).
 
 It is only the server: no client application (web page, desktop or mobile app) is included.
 Any program that can send HTTP requests can use it, for example `curl` or a web front end
 running on `http://localhost:3000` (the default CORS origin).
 
-Version 3.0.0 is the first stable release. See [CHANGELOG.md](CHANGELOG.md) for the changes
-since the 2.x development versions.
+The icon above appears on the Windows program file (`rustmusic.exe`, in Explorer and the
+taskbar) and in the browser tab, as `/favicon.ico`. The Linux and macOS programs are plain
+command-line files, which cannot carry an icon.
+
+Versions up to 3.0.0 looked every track up on Spotify and needed Spotify credentials; 4.0.0
+does not use Spotify at all. See [CHANGELOG.md](CHANGELOG.md) for the changes and how to
+upgrade.
 
 ## Contents
 
 - [Download and run](#download-and-run)
 - [Build from source](#build-from-source)
 - [Settings](#settings)
-- [Spotify credentials](#spotify-credentials)
 - [API](#api)
-- [How matching and grouping work](#how-matching-and-grouping-work)
+- [How albums and artists are built](#how-albums-and-artists-are-built)
+- [Covers](#covers)
+- [Playback](#playback)
+- [Online extras](#online-extras)
 - [Supported audio formats](#supported-audio-formats)
 - [Behaviour worth knowing](#behaviour-worth-knowing)
 - [Development](#development)
@@ -28,39 +44,36 @@ since the 2.x development versions.
 
 Each [release](https://github.com/notneedles/RustMusic/releases) has one archive per system:
 
-| System                   | Archive                                              |
-| ------------------------ | ---------------------------------------------------- |
+| System                   | Archive                                                |
+| ------------------------ | ------------------------------------------------------ |
 | Linux x86_64             | `rustmusic-<version>-x86_64-unknown-linux-musl.tar.gz` |
-| Windows x86_64           | `rustmusic-<version>-x86_64-pc-windows-msvc.zip`     |
-| macOS on Apple Silicon   | `rustmusic-<version>-aarch64-apple-darwin.tar.gz`    |
+| Windows x86_64           | `rustmusic-<version>-x86_64-pc-windows-msvc.zip`       |
+| macOS on Apple Silicon   | `rustmusic-<version>-aarch64-apple-darwin.tar.gz`      |
 
 The Linux binary is statically linked and runs on any x86_64 distribution. Each archive holds
 the `rustmusic` binary (`rustmusic.exe` on Windows), this README, the licence, the changelog
 and `.env.example`. `SHA256SUMS.txt` in the release lists the checksums of the archives.
 
 1. Unpack the archive and open a terminal in the unpacked folder.
-2. Copy `.env.example` to `.env` and fill in `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`
-   (see [Spotify credentials](#spotify-credentials)).
-3. Start the server:
+2. Start the server:
 
    ```sh
    ./rustmusic          # Linux and macOS
    .\rustmusic.exe      # Windows
    ```
 
-   It logs `RustMusic 3.0.0 listening on http://127.0.0.1:8080` and runs until you stop it
-   (Ctrl+C).
-4. Check that it answers:
+   It logs `RustMusic 4.0.0 listening on http://127.0.0.1:8080` and runs until you stop it
+   (Ctrl+C). That is all: no setting is required.
+3. Ask for the tracks of a music folder:
 
    ```sh
-   curl http://127.0.0.1:8080/health
+   curl -G http://127.0.0.1:8080/tracks --data-urlencode "path=/home/me/Music"
    ```
 
-The `.env` file is read from the folder the program is started in (or one of its parent
-folders). Variables already set in the environment take precedence over the file, so the
-settings can also be given as ordinary environment variables without any `.env` file. When the
-credentials are missing or a setting is invalid, the program prints every problem and exits with
-status 1.
+To change a setting, copy `.env.example` to `.env` in the folder the program is started in (or
+one of its parent folders) and uncomment the lines you need, or set ordinary environment
+variables; variables already set in the environment take precedence over the file. When a
+setting is invalid, the program prints every problem and exits with status 1.
 
 The binaries are not signed. macOS may refuse to open a downloaded binary; in that case remove
 the quarantine attribute with `xattr -d com.apple.quarantine rustmusic`. Windows may show a
@@ -73,7 +86,6 @@ You need Rust 1.100 or later (install it with [rustup](https://rustup.rs)).
 ```sh
 git clone https://github.com/notneedles/RustMusic.git
 cd RustMusic
-cp .env.example .env    # then fill in the Spotify credentials
 cargo build --release --locked
 ./target/release/rustmusic
 ```
@@ -83,78 +95,41 @@ cargo build --release --locked
 ## Settings
 
 Settings are environment variables, optionally read from a `.env` file (see `.env.example`).
-Empty or blank values count as unset.
+All of them are optional. Empty or blank values count as unset.
 
-| Name                        | Default                       | Meaning |
-| --------------------------- | ----------------------------- | ------- |
-| `SPOTIFY_CLIENT_ID`         | none, required                | Client ID of your Spotify app. |
-| `SPOTIFY_CLIENT_SECRET`     | none, required                | Client secret of your Spotify app. Never printed or logged. |
-| `RUSTMUSIC_HOST`            | `127.0.0.1`                   | Address the server listens on: an IP address or a host name. |
-| `RUSTMUSIC_PORT`            | `8080`                        | Port the server listens on, from 1 to 65535. |
-| `RUSTMUSIC_ALLOWED_ORIGINS` | `http://localhost:3000`       | Comma-separated list of origins allowed by CORS. Each one is a scheme, a host and an optional port, such as `https://music.example.org`. |
-| `RUSTMUSIC_LIBRARY_ROOT`    | unset                         | When set, only folders inside this folder may be scanned (see [Library root](#library-root)). It must be an existing folder. |
-| `RUST_LOG`                  | `info`                        | Log filter: `error`, `warn`, `info`, `debug` or `trace` (or any `env_logger` filter). Logs go to standard error. |
-| `SPOTIFY_API_URL`           | `https://api.spotify.com/v1`  | Base address of the Spotify Web API. Only useful for tests. |
-| `SPOTIFY_ACCOUNTS_URL`      | `https://accounts.spotify.com`| Base address of the Spotify accounts service (token endpoint). Only useful for tests. |
-
-## Spotify credentials
-
-RustMusic uses Spotify's
-[client credentials flow](https://developer.spotify.com/documentation/web-api/tutorials/client-credentials-flow):
-the server exchanges your app's client ID and secret for an access token and calls the Web API
-with it. No user ever logs in to Spotify through RustMusic, and it only uses endpoints that do
-not access user data (search and the lookup of tracks, albums and artists).
-
-To get credentials:
-
-1. Log in to the [Spotify developer dashboard](https://developer.spotify.com/dashboard) with
-   your Spotify account.
-2. Create an app: give it a name and a description and accept the Developer Terms of Service.
-   If the form asks for a redirect URI, enter any valid address (for example
-   `http://127.0.0.1:8080/callback`); RustMusic does not use it.
-3. On the app's overview page, copy the **Client ID** and the **Client secret** into `.env`.
-
-Keep the secret private. If it leaks, rotate it in the dashboard and update `.env`.
-
-### Development mode
-
-New Spotify apps start in development mode. According to Spotify's pages on
-[quota modes](https://developer.spotify.com/documentation/web-api/concepts/quota-modes),
-[apps](https://developer.spotify.com/documentation/web-api/concepts/apps),
-[rate limits](https://developer.spotify.com/documentation/web-api/concepts/rate-limits) and the
-[February 2026 migration guide](https://developer.spotify.com/documentation/web-api/tutorials/february-2026-migration-guide)
-(checked on 2026-12-05):
-
-- The owner of a development-mode app must have an active Spotify **Premium** subscription;
-  if it lapses, the app stops working until the owner subscribes again.
-- Up to 5 authenticated Spotify users, each added to the app's allowlist, can use a
-  development-mode app. RustMusic does not log users in, so this limit does not come into play
-  for it.
-- Development-mode apps have a much lower rate limit than apps in extended quota mode.
-  Endpoints are grouped into quota buckets that share a limit, and a request over the quota
-  gets a `429 Too Many Requests` answer. Spotify does not publish the numbers and says they may
-  change.
-- Extended quota mode is only open to organisations (a registered business with a launched
-  service and at least 250,000 monthly active users), not to individuals.
-- A search returns at most 10 results per request (RustMusic asks for 5), and several fields
-  are no longer sent to development-mode apps, among them `popularity`, `available_markets`
-  and `linked_from` on tracks. RustMusic answers `null` for `popularity` and an empty list for
-  `available_markets`.
+| Name                        | Default                         | Meaning |
+| --------------------------- | ------------------------------- | ------- |
+| `RUSTMUSIC_HOST`            | `127.0.0.1`                     | Address the server listens on: an IP address or a host name. |
+| `RUSTMUSIC_PORT`            | `8080`                          | Port the server listens on, from 1 to 65535. |
+| `RUSTMUSIC_ALLOWED_ORIGINS` | `http://localhost:3000`         | Comma-separated list of origins allowed by CORS. Each one is a scheme, a host and an optional port, such as `https://music.example.org`. |
+| `RUSTMUSIC_LIBRARY_ROOT`    | unset                           | When set, only folders and files inside this folder may be read (see [Library root](#library-root)). It must be an existing folder. |
+| `RUSTMUSIC_ONLINE`          | `true`                          | `true` or `false`. With `false`, the [online extras](#online-extras) are off and the program makes no outgoing request of any kind. |
+| `RUST_LOG`                  | `info`                          | Log filter: `error`, `warn`, `info`, `debug` or `trace` (or any `env_logger` filter). Logs go to standard error. |
+| `RUSTMUSIC_MUSICBRAINZ_URL` | `https://musicbrainz.org/ws/2`  | Base address of the MusicBrainz web service. Only useful for tests. |
+| `RUSTMUSIC_COVERART_URL`    | `https://coverartarchive.org`   | Base address of the Cover Art Archive. Only useful for tests. |
 
 ## API
 
-All routes answer `GET` requests with JSON. Examples assume the default address
+All routes answer `GET` requests. Lists and errors are JSON with `snake_case` field names;
+`/cover` answers an image and `/stream` an audio file. Examples assume the default address
 `http://127.0.0.1:8080`; the answers below are trimmed (`…`).
 
-| Route               | Parameters                          | Answer |
-| ------------------- | ----------------------------------- | ------ |
-| `/`                 | none                                | Welcome message and version. |
-| `/health`           | none                                | `{"status": "ok", "version": "3.0.0"}` |
-| `/spotify/tracks`   | `path`: folder to scan              | Matched tracks and unmatched files. |
-| `/spotify/albums`   | `path`: folder to scan              | Albums of the matched tracks and unmatched files. |
-| `/spotify/artists`  | `path`: folder to scan              | Artists of the matched tracks and unmatched files. |
-| `/spotify/search`   | `query`: search text                | The best Spotify track result for the text. |
-| `/spotify/get`      | `endpoint`: `tracks`, `albums` or `artists`; `id`: Spotify ID | The Spotify object, unchanged. |
+| Route      | Parameters                                   | Answer |
+| ---------- | -------------------------------------------- | ------ |
+| `/`        | none                                         | Welcome message and version. |
+| `/health`  | none                                         | `{"status": "ok", "version": "4.0.0", "online": true}` |
+| `/favicon.ico` | none                                     | The RustMusic icon (`image/x-icon`). |
+| `/tracks`  | `path`: folder                               | The tracks of the folder and the files that could not be read. |
+| `/albums`  | `path`: folder                               | The albums of the folder and the files that could not be read. |
+| `/artists` | `path`: folder                               | The artists of the folder and the files that could not be read. |
+| `/search`  | `path`: folder; `query`: search text         | Matching tracks, albums and artists. |
+| `/cover`   | `path`: audio file                           | The cover image of the file. |
+| `/stream`  | `path`: audio file                           | The file itself, with `Range` support. |
+| `/lookup`  | `path`: audio file                           | Details of the track from MusicBrainz. |
+
+`path` is an absolute path, or a path relative to the library root when one is set. Remember
+to URL-encode it (`curl -G --data-urlencode` does that). The folder routes read the folder and
+all its sub-folders.
 
 ### `GET /` and `GET /health`
 
@@ -163,181 +138,204 @@ curl http://127.0.0.1:8080/
 ```
 
 ```json
-{ "message": "Welcome to RustMusic 3.0.0", "version": "3.0.0" }
+{ "message": "Welcome to RustMusic 4.0.0", "version": "4.0.0" }
 ```
 
-`/health` answers `{"status": "ok", "version": "3.0.0"}` without contacting Spotify.
+`/health` answers `{"status": "ok", "version": "4.0.0", "online": true}`, where `online` says
+whether the online extras are turned on. It never contacts anything.
 
-### `GET /spotify/tracks?path=…`
+`/favicon.ico` answers the RustMusic icon, so a browser tab pointed at the server shows it. It
+may be cached for a day.
 
-Scans the folder `path` and all its sub-folders. `path` is an absolute path, or a path
-relative to the library root when one is set. Remember to URL-encode it (`curl -G
---data-urlencode` does that).
+### `GET /tracks?path=…`
 
 ```sh
-curl -G http://127.0.0.1:8080/spotify/tracks --data-urlencode "path=/home/me/Music"
+curl -G http://127.0.0.1:8080/tracks --data-urlencode "path=/home/me/Music"
 ```
 
 ```json
 {
   "tracks": [
     {
-      "id": "0DiWol3AO6WpXZgp0goxAV",
-      "name": "One More Time",
-      "artist": "Daft Punk",
+      "id": "4f1d2c7a9b03e5d8",
       "path": "/home/me/Music/Daft Punk/Discovery/01 One More Time.flac",
-      "album": {
-        "id": "2noRn2Aes5aoNVsU6iWThc",
-        "name": "Discovery",
-        "artist": "Daft Punk",
-        "album_type": "album",
-        "release_date": "2001-03-12",
-        "images": [{ "url": "https://i.scdn.co/image/…", "height": 640, "width": 640 }],
-        "artists": [{ "id": "4tZwfgrHOc3mvqYlEYSvVi", "name": "Daft Punk", "…": "…" }],
-        "…": "…"
-      },
-      "artists": [{ "id": "4tZwfgrHOc3mvqYlEYSvVi", "name": "Daft Punk", "…": "…" }],
-      "disc_number": 1,
+      "title": "One More Time",
+      "artist": "Daft Punk",
+      "album": "Discovery",
+      "album_artist": "Daft Punk",
       "track_number": 1,
+      "disc_number": 1,
+      "year": 2001,
+      "genre": "House",
       "duration_ms": 320357,
-      "explicit": false,
-      "popularity": null,
-      "preview_url": null,
-      "available_markets": [],
-      "external_ids": { "isrc": "GBDUW0000053" },
-      "external_urls": { "spotify": "https://open.spotify.com/track/0DiWol3AO6WpXZgp0goxAV" },
-      "uri": "spotify:track:0DiWol3AO6WpXZgp0goxAV",
-      "…": "…"
+      "bitrate_kbps": 1011,
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "format": "flac",
+      "size_bytes": 40489012,
+      "stream_url": "/stream?path=%2Fhome%2Fme%2FMusic%2FDaft%20Punk%2FDiscovery%2F01%20One%20More%20Time.flac",
+      "cover_url": "/cover?path=%2Fhome%2Fme%2FMusic%2FDaft%20Punk%2FDiscovery%2F01%20One%20More%20Time.flac",
+      "lookup_url": "/lookup?path=%2Fhome%2Fme%2FMusic%2FDaft%20Punk%2FDiscovery%2F01%20One%20More%20Time.flac"
     }
   ],
-  "unmatched": [
+  "skipped": [
     {
-      "path": "/home/me/Music/Misc/voice memo.m4a",
-      "artist": null,
-      "title": "voice memo",
-      "reason": "no artist tag"
+      "path": "/home/me/Music/Misc/damaged.mp3",
+      "reason": "the file could not be read as audio: …"
     }
   ]
 }
 ```
 
-Each track is the Spotify track object with two local fields: `artist` (the artist tag of the
-file) and `path` (the file's path). `album.artist` is the artist tag of the album's first
-scanned track. Fields Spotify no longer sends are empty: `popularity`, `preview_url`, image
-`height` and `width` and `external_ids.isrc` are `null` when absent, other fields `""`, `0`,
-`false` or `[]`.
+Every supported audio file that can be read is a track, ordered by path, whether it has tags or
+not:
 
-### `GET /spotify/albums?path=…`
+- `title` is the title tag, or the file name without its extension.
+- `artist`, `album`, `album_artist`, `track_number`, `disc_number`, `year` and `genre` come from
+  the file's main tag (or its first tag) and are `null` when the tag is missing.
+- `duration_ms`, `bitrate_kbps`, `sample_rate_hz` and `channels` come from the audio properties
+  and are `null` when the file does not say.
+- `format` is the lower-case extension and `size_bytes` the file size.
+- `stream_url`, `cover_url` and `lookup_url` are relative addresses of `/stream`, `/cover` and
+  `/lookup` for this file, with the path percent-encoded. A client finds out whether a cover
+  exists by requesting `cover_url`.
+- `id` is stable across runs and systems for the same path (see [Ids](#ids)).
 
-Same scan, grouped by album:
+`skipped` lists the audio files that could not be read (damaged, or not really in the format
+their extension says), ordered by path, with a reason. Files with other extensions are ignored
+and appear nowhere.
+
+### `GET /albums?path=…`
+
+Same scan, grouped by album (see [How albums and artists are built](#how-albums-and-artists-are-built)):
 
 ```sh
-curl -G http://127.0.0.1:8080/spotify/albums --data-urlencode "path=/home/me/Music"
+curl -G http://127.0.0.1:8080/albums --data-urlencode "path=/home/me/Music"
 ```
 
 ```json
 {
   "albums": [
     {
-      "id": "2noRn2Aes5aoNVsU6iWThc",
+      "id": "9c2e41b07d5a3f18",
       "name": "Discovery",
       "artist": "Daft Punk",
-      "artists": [{ "name": "Daft Punk", "…": "…" }],
-      "items": [
-        { "name": "One More Time", "track_number": 1, "path": "/home/me/Music/…", "…": "…" },
-        { "name": "Digital Love", "track_number": 3, "path": "/home/me/Music/…", "…": "…" }
-      ],
-      "…": "…"
+      "year": 2001,
+      "track_count": 14,
+      "duration_ms": 3654000,
+      "cover_url": "/cover?path=%2Fhome%2Fme%2FMusic%2FDaft%20Punk%2FDiscovery%2F01%20One%20More%20Time.flac",
+      "tracks": [
+        { "title": "One More Time", "track_number": 1, "…": "…" },
+        { "title": "Aerodynamic", "track_number": 2, "…": "…" }
+      ]
     }
   ],
-  "unmatched": []
+  "skipped": []
 }
 ```
 
-### `GET /spotify/artists?path=…`
+`year` is the earliest year of its tracks, `duration_ms` the sum of their durations and
+`cover_url` the cover address of its first track. `tracks` holds full track objects.
+
+### `GET /artists?path=…`
 
 Same scan, grouped by artist:
 
 ```sh
-curl -G http://127.0.0.1:8080/spotify/artists --data-urlencode "path=/home/me/Music"
+curl -G http://127.0.0.1:8080/artists --data-urlencode "path=/home/me/Music"
 ```
 
 ```json
 {
   "artists": [
     {
-      "id": "4tZwfgrHOc3mvqYlEYSvVi",
+      "id": "e07a55c1f39b2d64",
       "name": "Daft Punk",
-      "albums": [
-        { "name": "Discovery", "items": [{ "name": "One More Time", "…": "…" }], "…": "…" }
-      ],
-      "…": "…"
+      "track_count": 15,
+      "album_count": 1,
+      "albums": [{ "name": "Discovery", "tracks": [{ "…": "…" }], "…": "…" }],
+      "loose_tracks": [{ "title": "Live at the Club", "album": null, "…": "…" }]
     }
   ],
-  "unmatched": []
+  "skipped": []
 }
 ```
 
-### The `unmatched` list
+`track_count` counts the tracks whose artist tag is the artist, `albums` holds full album
+objects and `loose_tracks` the artist's tracks without an album tag.
 
-The three scan routes list every supported audio file that did not give a track under
-`unmatched`, ordered by path. Each entry has the file's `path`, its artist tag (`artist`, or
-`null`), the `title` used (the title tag, or the file name without its extension) and a
-`reason`:
+### `GET /search?path=…&query=…`
 
-| Reason                       | Meaning |
-| ---------------------------- | ------- |
-| `tags could not be read`     | The file could not be parsed as audio (damaged, or not really in the format its extension says). |
-| `no artist tag`              | The file has no artist tag, so it was not looked up. |
-| `no matching Spotify track`  | Spotify was searched, but none of the results matched (see [matching](#how-matching-and-grouping-work)). |
-
-Files with other extensions are skipped silently and appear nowhere.
-
-### `GET /spotify/search?query=…`
-
-Searches Spotify tracks and returns the first result. Backslashes are removed and spaces
-collapsed; the text may be up to 200 characters.
+Scans the folder and returns what matches the text, ignoring case: tracks whose title, artist,
+album or album artist contains it, albums whose name or artist contains it, and artists whose
+name contains it. Runs of spaces in the text count as one; it may be up to 200 characters.
 
 ```sh
-curl -G http://127.0.0.1:8080/spotify/search --data-urlencode "query=daft punk one more time"
+curl -G http://127.0.0.1:8080/search --data-urlencode "path=/home/me/Music" --data-urlencode "query=daft"
 ```
 
 ```json
 {
-  "message": "Successfully retrieved Spotify data",
-  "result": {
-    "tracks": {
-      "href": "https://api.spotify.com/v1/search?…",
-      "limit": 1,
-      "offset": 0,
-      "total": 900,
-      "next": "https://api.spotify.com/v1/search?…",
-      "previous": null,
-      "items": [{ "id": "0DiWol3AO6WpXZgp0goxAV", "name": "One More Time", "…": "…" }]
+  "tracks": [{ "title": "One More Time", "artist": "Daft Punk", "…": "…" }],
+  "albums": [{ "name": "Discovery", "artist": "Daft Punk", "…": "…" }],
+  "artists": [{ "name": "Daft Punk", "…": "…" }]
+}
+```
+
+### `GET /cover?path=…`
+
+Answers the cover image of an audio file with its content type (see [Covers](#covers)), or 404
+`no cover image`.
+
+```sh
+curl -G http://127.0.0.1:8080/cover --data-urlencode "path=/home/me/Music/Daft Punk/Discovery/01 One More Time.flac" -o cover.jpg
+```
+
+### `GET /stream?path=…`
+
+Answers the audio file itself (see [Playback](#playback)).
+
+```sh
+curl -G http://127.0.0.1:8080/stream --data-urlencode "path=/home/me/Music/Daft Punk/Discovery/01 One More Time.flac" -H "Range: bytes=0-1023" -o start.flac
+```
+
+### `GET /lookup?path=…`
+
+Looks the track up on MusicBrainz by its artist and title tags, with its album as a hint (see
+[Online extras](#online-extras)).
+
+```sh
+curl -G http://127.0.0.1:8080/lookup --data-urlencode "path=/home/me/Music/Daft Punk/Discovery/01 One More Time.flac"
+```
+
+```json
+{
+  "source": "musicbrainz",
+  "recording_id": "1f1ad1ab-8a1f-4f33-a2a9-84a4b8b5e1d2",
+  "title": "One More Time",
+  "length_ms": 320357,
+  "artists": [{ "id": "056e4f3e-d505-4dad-8ec1-d04f521cbb56", "name": "Daft Punk" }],
+  "first_release_date": "2000-11-13",
+  "releases": [
+    {
+      "id": "7b3a9c11-…",
+      "title": "Discovery",
+      "date": "2001-03-07",
+      "country": "FR",
+      "release_group_id": "48117b82-…",
+      "release_group_type": "Album"
     }
-  }
+  ],
+  "url": "https://musicbrainz.org/recording/1f1ad1ab-8a1f-4f33-a2a9-84a4b8b5e1d2"
 }
 ```
 
-The track objects have the same shape as in `/spotify/tracks`; their local `artist` and `path`
-fields are empty strings here.
-
-### `GET /spotify/get?endpoint=…&id=…`
-
-Fetches one track, album or artist by its Spotify ID and returns Spotify's JSON unchanged.
-`endpoint` must be `tracks`, `albums` or `artists`; `id` may only contain letters and digits (up
-to 64).
-
-```sh
-curl "http://127.0.0.1:8080/spotify/get?endpoint=artists&id=4tZwfgrHOc3mvqYlEYSvVi"
-```
-
-```json
-{
-  "message": "Successfully retrieved Spotify data",
-  "result": { "id": "4tZwfgrHOc3mvqYlEYSvVi", "name": "Daft Punk", "type": "artist", "…": "…" }
-}
-```
+`releases` lists up to five releases that contain the recording, those named like the file's
+album first. `length_ms`, `first_release_date` and the release fields are `null` when
+MusicBrainz does not know them. The answer is 404 `the file has no artist tag` when the file
+has no artist tag, 404 `no matching recording found` when nothing matches confidently, 502
+`online lookup unavailable` when MusicBrainz cannot be reached or refuses the request, and 403
+`online extras are turned off` with `RUSTMUSIC_ONLINE=false`.
 
 ### Errors
 
@@ -349,45 +347,106 @@ Every error is a JSON object with a `message` in English:
 
 | Status | When | Messages |
 | ------ | ---- | -------- |
-| 400 | A parameter is missing or invalid. | `missing parameter: path` (also `query`, `endpoint`, `id`), `invalid parameter: path`, `path is not a folder`, `parameter query is longer than 200 characters`, `parameter endpoint must be tracks, albums or artists`, `parameter id is not a Spotify id`, `invalid query parameters` (for example a repeated parameter) |
-| 403 | The folder is outside the library root, or the `Host` header is refused. | `path is outside the library root`, `host not allowed` |
-| 404 | The folder does not exist, or the route (or method) is unknown. | `folder not found`, `route not found` |
+| 400 | A parameter is missing or invalid, or the path is the wrong kind. | `missing parameter: path` (also `query`), `invalid parameter: path`, `path is not a folder`, `path is not a file`, `path is not a supported audio file`, `parameter query is longer than 200 characters`, `the file could not be read as audio` (`/lookup`), `invalid query parameters` (for example a repeated parameter) |
+| 403 | The path is outside the library root, the `Host` header is refused, or online extras are off (`/lookup`). | `path is outside the library root`, `host not allowed`, `online extras are turned off` |
+| 404 | The folder, file, cover or match does not exist, or the route (or method) is unknown. | `folder not found`, `file not found`, `no cover image`, `the file has no artist tag`, `no matching recording found`, `route not found` |
 | 500 | Anything else, for example a folder that cannot be read. Details go to the log only. | `internal server error` |
-| 502 | Spotify could not be reached or answered with an error. | `Spotify could not be reached`, `Spotify rejected the client credentials`, `Spotify rate limit exceeded, try again later`, `Spotify answered with status <code>: <Spotify's message>`, `Spotify sent an answer that could not be read` |
+| 502 | MusicBrainz could not be reached or refused the request (`/lookup`). | `online lookup unavailable` |
 
-During a scan, a Spotify error fails the whole request with 502; files that could not be read or
-matched do not.
-
-## How matching and grouping work
+## How albums and artists are built
 
 For every supported audio file found in the folder and its sub-folders (symbolic links are not
-followed):
+followed), the tags and audio properties are read with the [`lofty`](https://crates.io/crates/lofty)
+crate. Then:
 
-1. The tags are read with the [`lofty`](https://crates.io/crates/lofty) crate: the artist and
-   title of the file's main tag (or of its first tag). The title falls back to the file name
-   without its extension.
-2. A file without an artist tag is listed as unmatched (`no artist tag`).
-3. Otherwise Spotify is searched for the text `<artist> <title>`, asking for 5 tracks.
-4. The first result that matches is kept. Comparing in lower case, with backslashes removed and
-   runs of spaces collapsed, a result matches when
-   - one of the track's artists is the tagged artist or is contained in it
-     (`Daft Punk & Friends` contains `Daft Punk`), and
-   - the tagged title contains the track's name
-     (`One More Time (Remastered)` contains `One More Time`).
-5. When no result matches, the file is listed as unmatched (`no matching Spotify track`).
+- **Albums.** An album is identified by its name together with its album artist, or the track
+  artist when the file has no album-artist tag, compared without case. Tracks without an album
+  tag belong to no album. An album's `artist` is the album-artist tag; otherwise the track
+  artist when all its tracks share one; otherwise `Various Artists`. Its tracks are ordered by
+  disc number, track number, then title. Albums are ordered by artist, then name.
 
-The matched tracks are then grouped:
+  So the tracks of a compilation belong together when they carry the same album-artist tag
+  (for example `Various Artists`); without that tag, each track artist gets an album of its
+  own.
+- **Artists.** An artist is a track-artist or album-artist name, compared without case (the
+  spelling of the first file by path is shown). `albums` holds the albums the artist has a
+  track on or is the album artist of; `loose_tracks` holds their tracks without an album.
+  Artists are ordered by name.
+- <a id="ids"></a>**Ids.** Every `id` is the 64-bit FNV-1a hash, in 16 hexadecimal digits, of
+  the track's path, of the album's identity (name and artist, in lower case) or of the artist's
+  name in lower case. It is the same on every run and every system for the same input, and
+  changes when a file is moved or a tag is renamed.
 
-- `tracks`: every matched file, ordered by path. Two files that match the same Spotify track
-  both appear.
-- `albums`: each album once (identified by its Spotify ID, or by its name when the ID is
-  missing), ordered by name. `items` holds all scanned tracks of the album, ordered by disc
-  number, track number and path.
-- `artists`: each artist credited on a matched track once, ordered by name. `albums` holds the
-  albums they have a scanned track on.
+## Covers
 
-Nesting stops there: a track inside `album.items` has an album without `items`, and the artists
-inside tracks and albums have no `albums`.
+`GET /cover?path=…` answers the cover of an audio file from the first source that has one:
+
+1. **The picture embedded in the file**: the front cover when there is one, otherwise the first
+   picture.
+2. **An image file in the same folder** named `cover`, `folder`, `front` or `album`, with the
+   extension `jpg`, `jpeg`, `png` or `webp`, in any case (`Folder.JPG` counts). When several
+   exist, the order of that list decides.
+3. **The Cover Art Archive**, only when online extras are on and the file has an artist (or
+   album-artist) tag and an album tag: the front cover (500 pixels) of the matching release
+   group (see [Online extras](#online-extras)).
+
+Otherwise the answer is 404 `no cover image`. An online failure is never an error here: it is a
+404 too. Covers are only read when `/cover` is called, never during a scan.
+
+## Playback
+
+`GET /stream?path=…` answers the audio file itself with the content type of its format (for
+example `audio/mpeg`, `audio/flac` or `audio/ogg`) and supports `Range` requests: a request
+with `Range: bytes=…` gets 206 Partial Content with a `Content-Range` header. A browser can
+therefore play and seek a track directly:
+
+```html
+<audio controls src="http://127.0.0.1:8080/stream?path=%2Fhome%2Fme%2FMusic%2Fsong.mp3"></audio>
+```
+
+Only files with a [supported extension](#supported-audio-formats) are served. Whether the
+browser can decode the format is up to the browser (MP3, AAC/M4A, FLAC, WAV, Ogg Vorbis and
+Opus play in most browsers; APE, WavPack and Musepack usually do not).
+
+## Online extras
+
+Two things can use the internet, and only when they are asked for: step 3 of `/cover` and
+`/lookup`. Scans and everything else are purely local and never wait for the network.
+
+- **What is sent.** Only text from the tags: the artist and album of a file to find its cover,
+  its artist and title to look it up. Never a file, a picture, a path or anything about your
+  computer.
+- **To whom.** Search requests go to the MusicBrainz web service (`musicbrainz.org`); cover
+  images come from the Cover Art Archive (`coverartarchive.org`, which redirects to the
+  Internet Archive where the images are stored). Neither needs a key or an account. Every
+  request carries the User-Agent `RustMusic/4.0.0 ( https://github.com/notneedles/RustMusic )`,
+  as MusicBrainz asks.
+- **One request per second.** MusicBrainz asks every application to send at most one request
+  per second, and blocks addresses that send more. RustMusic sends at most one MusicBrainz
+  request per second for the whole program and queues the others; a request that would have to
+  wait more than about 15 seconds gives up (404 for a cover, 502 for a lookup). When a client
+  opens a large library for the first time and asks for the covers of many albums without a
+  local cover, they therefore arrive at about one album per second, and some requests may give
+  up and need to be repeated later. Albums with an embedded picture or a cover file are not
+  affected. A 503 answer from MusicBrainz ("slow down") pauses the queue for five seconds (or as
+  long as its `Retry-After` header asks, up to a minute) and is not retried.
+- **Caching.** Results are kept in memory: the release group found for an artist and album
+  (24 hours; "not found" for one hour), up to 256 cover images (64 MB in all), and up to 2,048
+  lookups (24 hours; "not found" for one hour). Asking again for the same album or track sends
+  nothing. Nothing from the internet is ever written to disk or into your files, and local tags
+  are never overridden by online data.
+- **Confidence.** A release group is used only when its title is the album name (ignoring case
+  and punctuation) and its artist credit, or one credited artist, is the tagged artist or is
+  contained in it. A recording is used only when its title is the tagged title (a trailing part
+  in brackets, such as `(Remastered)`, may be ignored) and its artist matches the same way.
+- **Offline computers.** Requests time out after a few seconds. After a network failure, online
+  requests are skipped for about a minute, so an offline computer does not wait on every cover.
+- **Terms.** MusicBrainz's web service is free for non-commercial use; commercial use needs one
+  of their [commercial plans](https://metabrainz.org/supporters/account-type) (see the
+  [MusicBrainz API page](https://musicbrainz.org/doc/MusicBrainz_API)). Its data is published
+  under open licences; cover images belong to their respective owners.
+- **Turning them off.** Set `RUSTMUSIC_ONLINE=false`: the program then makes no outgoing request
+  of any kind, `/cover` uses only local images and `/lookup` answers 403.
 
 ## Supported audio formats
 
@@ -400,36 +459,33 @@ supported.
 
 - **Loopback by default.** The server listens on `127.0.0.1`, so only programs on the same
   computer can reach it. Set `RUSTMUSIC_HOST=0.0.0.0` (or another address) to reach it from
-  other computers. RustMusic has no authentication: anyone who can reach it can scan folders
-  the server's user can read and use your Spotify app's quota. Use a library root and a
-  firewall when you open it to a network.
+  other computers. RustMusic has no authentication: anyone who can reach it can list and
+  download the audio files the server's user can read and trigger online lookups. Use a library
+  root and a firewall when you open it to a network.
 - **`Host` check.** While the server listens on a loopback address, it accepts only requests
   whose `Host` header is `localhost`, `127.0.0.1` or `[::1]` with the server's port (the port
   may be left out when it is 80); others get 403 `host not allowed`. This blocks web pages that
   try to reach the server through DNS rebinding. On any other address the check is off.
-- <a id="library-root"></a>**Library root.** Without `RUSTMUSIC_LIBRARY_ROOT`, any folder the
-  server's user can read can be scanned. With it, `path` may be relative to the root (`.` is the
-  root itself) and folders outside it, including through `..` or symbolic links, are refused
-  with 403, even when they do not exist.
-- **Paths.** Folders are canonicalised before the scan, so the paths in the answers are absolute,
-  with symbolic links of the folder itself resolved. On Windows they have the usual `C:\…`
-  form.
+- <a id="library-root"></a>**Library root.** Without `RUSTMUSIC_LIBRARY_ROOT`, any folder or
+  audio file the server's user can read can be requested. With it, `path` may be relative to the
+  root (`.` is the root itself) and paths outside it, including through `..` or symbolic links,
+  are refused with 403, even when they do not exist. This applies to every route that takes a
+  `path`.
+- **Paths.** Paths are canonicalised, so the paths in the answers are absolute, with symbolic
+  links of the requested folder itself resolved. On Windows they have the usual `C:\…` form.
 - **CORS.** Only the origins in `RUSTMUSIC_ALLOWED_ORIGINS` get CORS headers, for `GET`
-  requests with the headers `Accept`, `Content-Type` and `Authorization`. Programs that are not
-  browsers, such as `curl`, are not affected by CORS.
-- **Search cache.** The searches made during a scan are kept in memory for one hour (up to
-  2,048 of them), so scanning the same folder again, or calling another scan route on it, does
-  not search Spotify again. The cache is lost when the server stops. `/spotify/search` and
-  `/spotify/get` are not cached. The Spotify access token is reused until shortly before it
-  expires.
-- **Large first scans and rate limits.** A scan makes one Spotify search per tagged file not in
-  the cache, 4 at a time, and answers only when all files are done; a large library can take a
-  while, so give your client a generous timeout. When Spotify answers 429, RustMusic waits for
-  the `Retry-After` delay and retries, up to 3 times, if the delay is 10 seconds or less.
-  Otherwise the scan stops with 502 `Spotify rate limit exceeded, try again later`. The searches
-  finished before that stay in the cache, so a later attempt continues where the previous one
-  stopped. Scanning a large library folder by folder also helps.
-- **No storage.** RustMusic writes nothing to disk; every scan reads the folder again.
+  requests with the headers `Accept`, `Content-Type`, `Authorization` and `Range`; the
+  `Content-Range`, `Accept-Ranges` and `Content-Length` headers are exposed to their scripts.
+  Programs that are not browsers, such as `curl`, are not affected by CORS. An `<audio>` or
+  `<img>` element without the `crossorigin` attribute does not need CORS either.
+- **Tag cache.** Reading tags is the slow part of a scan. The information read from each file
+  is kept in memory while the file's size and modification time stay the same (up to 100,000
+  files), so scanning the same folder again, or calling `/albums` after `/tracks`, does not
+  read the files again; changed files are read again. The cache is lost when the server stops.
+- **Large folders.** A scan answers when the whole folder has been read. The first scan of a
+  large library can take a while, so give your client a generous timeout, or scan it folder by
+  folder.
+- **No storage.** RustMusic writes nothing to disk.
 
 ## Development
 
@@ -440,31 +496,24 @@ cargo test --locked
 ```
 
 The unit tests live next to the code in `src/`. The integration tests in `tests/api.rs` start
-the server in-process against a mock Spotify ([wiremock](https://crates.io/crates/wiremock)) and
-a temporary folder of generated WAV files; `tests/startup.rs` checks the binary's start-up
-messages. None of them needs internet access or credentials.
-
-`tests/live.rs` holds one test against the real Spotify Web API. It is ignored by default; run it
-with credentials in the environment (the `.env` file is not read by tests):
-
-```sh
-SPOTIFY_CLIENT_ID=… SPOTIFY_CLIENT_SECRET=… cargo test --locked --test live -- --ignored
-```
+the server in-process on a temporary folder of WAV and MP3 files that the tests generate (one
+of them with an embedded picture), against a mock MusicBrainz and Cover Art Archive
+([wiremock](https://crates.io/crates/wiremock)); `tests/startup.rs` starts the binary itself.
+None of them needs internet access or a real music file.
 
 GitHub Actions:
 
 - `.github/workflows/ci.yml` runs formatting, clippy and the tests on Linux for every push and
-  pull request. Its live job runs the ignored test when the repository secrets
-  `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` are set, and is skipped with a notice
-  otherwise.
+  pull request.
 - `.github/workflows/release.yml` builds the release archives. For each target (Linux x86_64
   with musl, Windows x86_64, macOS on Apple Silicon) it runs the tests, builds the release
-  binary, smoke-tests it (it must refuse to start without credentials, answer `/health` with
-  the right version and refuse a foreign `Host`) and packages it. Pushing a tag that is exactly
-  the version in `Cargo.toml` (for example `3.0.0`) also creates the GitHub release with the
-  archives, `SHA256SUMS.txt` and that version's section of `CHANGELOG.md` as notes, or adds the
-  files to the release if it already exists. Starting the workflow by hand is a dry run that
-  only keeps the archives as workflow artifacts.
+  binary, smoke-tests it (started with no configuration except `RUSTMUSIC_ONLINE=false` and a
+  free port, it must answer `/health` with the right version, refuse a foreign `Host` and list
+  an empty folder), checks on Windows that `rustmusic.exe` carries the icon, and packages it. Pushing a tag that is exactly the version in `Cargo.toml`
+  (for example `4.0.0`) also creates the GitHub release with the archives, `SHA256SUMS.txt` and
+  that version's section of `CHANGELOG.md` as notes, or adds the files to the release if it
+  already exists. Starting the workflow by hand is a dry run that only keeps the archives as
+  workflow artifacts.
 
 ## Licence
 

@@ -6,6 +6,102 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 uses version numbers of the form `MAJOR.MINOR.PATCH`. Versions before 3.0.0 were development
 versions without a changelog.
 
+## [4.0.0] - 2026-12-05
+
+RustMusic is now a local music library server. Everything essential comes from the music files
+themselves: their tags, their cover images and the files, which can be played in a browser. It
+needs no key and no account, and works fully offline. When online extras are on and the
+computer is online, two free services that need no account, MusicBrainz and its Cover Art
+Archive, can add a missing album cover and details of a track.
+
+### Removed
+
+- Spotify: the Web API client, the Spotify track, album and artist objects, the matching rule
+  against Spotify search results, the `/spotify/...` routes (they now answer 404), the
+  `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, `SPOTIFY_API_URL` and `SPOTIFY_ACCOUNTS_URL`
+  settings, the live test and its CI job.
+- The `unmatched` list of the scan answers (see `skipped`).
+- The `futures-util` dependency and reqwest's `form` feature, which only the Spotify client
+  used.
+
+### Added
+
+- `GET /tracks`, `GET /albums` and `GET /artists` built from the files' own tags. A track has
+  its path, title (or file name), artist, album, album artist, track and disc numbers, year,
+  genre, duration, bit rate, sample rate, channels, format, size, and the addresses of its
+  stream, cover and lookup. Albums are identified by name and album artist (or track artist),
+  ignoring case, and list their tracks by disc and track number. Artists list their albums and
+  their tracks without an album.
+- Stable ids (64-bit FNV-1a hashes of the path, the album identity or the artist name), the
+  same on every run and every system.
+- `GET /search?path=…&query=…`: case-insensitive search of tracks, albums and artists.
+- `GET /cover?path=…`: the cover image of a file, from the picture embedded in it (front cover
+  preferred), else an image file named `cover`, `folder`, `front` or `album` (`.jpg`, `.jpeg`,
+  `.png` or `.webp`, any case) in its folder, else, with online extras on, the front cover of the
+  matching release group from the Cover Art Archive.
+- `GET /stream?path=…`: the audio file with its content type and `Range` support (206 partial
+  content), so a browser `<audio>` element can play and seek.
+- `GET /lookup?path=…`: details of the track from MusicBrainz, found by its artist and title
+  tags (album as a hint): recording id, title, length, artist credits, first release date, up to
+  five releases and the musicbrainz.org address.
+- Online extras with no key or account: at most one MusicBrainz request per second for the
+  whole program (a request that would wait more than 15 seconds gives up), a User-Agent that
+  names RustMusic and its address, short timeouts, a one-minute pause after a network failure,
+  no retry loop on a 503, and bounded in-memory caches of searches, images and lookups. Nothing
+  from the internet is written to disk or into the files.
+- `RUSTMUSIC_ONLINE` (default `true`): with `false`, the program makes no outgoing request at
+  all. `RUSTMUSIC_MUSICBRAINZ_URL` and `RUSTMUSIC_COVERART_URL` set the service addresses (for
+  tests).
+- `online` in the answer of `GET /health`.
+- An application icon (`assets/icon.ico` and `assets/icon.png`): embedded in the Windows
+  executable with its version information (product name, description, version) by a
+  `build.rs` that only runs the resource compiler for Windows targets, and served as
+  `GET /favicon.ico` (`image/x-icon`, cached for a day) on every system. The release workflow
+  checks that `rustmusic.exe` carries the icon. The Linux and macOS programs are plain
+  command-line files without an icon.
+- An in-memory cache of the tags read from each file, valid while the file's size and
+  modification time are unchanged (up to 100,000 files), so scanning a folder again, or calling
+  another list route on it, does not parse the files again.
+- `actix-files` for the file answers (ranges, `ETag`, `Last-Modified`), and `winresource` as a
+  build dependency on Windows only.
+- CORS: the `Range` request header is allowed, and `Content-Range`, `Accept-Ranges` and
+  `Content-Length` are exposed to browser scripts.
+
+### Changed
+
+- The server starts without any configuration; every setting is optional.
+- The scan routes moved from `/spotify/tracks`, `/spotify/albums` and `/spotify/artists` to
+  `/tracks`, `/albums` and `/artists`, and `/spotify/search` became `/search`, which searches
+  the scanned folder instead of Spotify.
+- Every audio file that can be read is a track, with or without tags; a file without a title
+  tag gets its file name. Files that cannot be read are listed in `skipped` with a reason.
+- Scans never wait for the network.
+- A 502 answer now means that MusicBrainz could not be reached or refused the request
+  (`online lookup unavailable`); 404 is also used for a missing file, a missing cover and a
+  lookup without match.
+- The release smoke test starts the binary without configuration (only
+  `RUSTMUSIC_ONLINE=false` and a free port) and checks `/health`, the `Host` check and the scan
+  of an empty folder.
+
+### Upgrading from 3.0.0
+
+- No keys are needed any more: remove `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`,
+  `SPOTIFY_API_URL` and `SPOTIFY_ACCOUNTS_URL` from `.env` (they are ignored). The other
+  settings keep their names and defaults.
+- Routes moved: `/spotify/tracks`, `/spotify/albums` and `/spotify/artists` are now `/tracks`,
+  `/albums` and `/artists`; `/spotify/search?query=…` is now `/search?path=…&query=…` and
+  searches your files. `/spotify/get` has no replacement; `/lookup?path=…` gives MusicBrainz
+  details of one file. The old routes answer 404.
+- Tracks, albums and artists have new fields (see the README): tracks carry their tags and
+  audio properties and `stream_url`, `cover_url` and `lookup_url`; albums have `artist`, `year`,
+  `track_count`, `duration_ms`, `cover_url` and `tracks` (instead of `items`); artists have
+  `track_count`, `album_count`, `albums` and `loose_tracks`. Spotify fields such as
+  `popularity`, `external_urls` or `uri` are gone, and ids are RustMusic's own.
+- `unmatched` is replaced by `skipped`, which only lists files that could not be read, as
+  `{"path", "reason"}`. Files without tags are now tracks.
+- `/health` answers an extra `online` field.
+- To make sure nothing is sent over the network, set `RUSTMUSIC_ONLINE=false`.
+
 ## [3.0.0] - 2026-12-05
 
 First stable release. The code was rewritten; the routes and the JSON field names of tracks,
@@ -114,4 +210,5 @@ albums and artists stay the ones of the 2.x versions, but several answers change
   (`RUSTMUSIC_HOST`) to serve other host names.
 - `GET /` returns a different welcome message and a `version` field.
 
+[4.0.0]: https://github.com/notneedles/RustMusic/releases/tag/4.0.0
 [3.0.0]: https://github.com/notneedles/RustMusic/releases/tag/3.0.0
