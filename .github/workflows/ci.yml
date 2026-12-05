@@ -102,6 +102,15 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libasound2-dev pkg-config libvulkan1 mesa-vulkan-drivers \
             fontconfig fonts-noto-core fonts-noto-cjk
+      - name: Free disk space for the build cache
+        run: |
+          # The restored cache of the workspace build is several gigabytes once unpacked;
+          # without this, the runner can run out of space while restoring it. These
+          # preinstalled toolsets are not used here.
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL
+          df -h /
       - name: Install Rust
         id: rust
         run: |
