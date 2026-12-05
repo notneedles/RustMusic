@@ -300,9 +300,34 @@ async fn standard_library(app: &TestApp) {
     .await;
 }
 
+/// The path the app reports for `relative` (written with `/`) inside the test library: the
+/// canonical root (with symbolic links such as macOS's `/var` resolved, and without Windows'
+/// `\\?\` prefix) joined with the platform's separator.
 fn path_in(app: &TestApp, relative: &str) -> String {
-    let root: PathBuf = std::fs::canonicalize(app.root()).expect("canonical root");
-    root.join(relative).to_string_lossy().into_owned()
+    let mut path: PathBuf = dunce::canonicalize(app.root()).expect("canonical root");
+    path.extend(relative.split('/'));
+    path.to_string_lossy().into_owned()
+}
+
+/// Every `path` string found anywhere in a JSON answer.
+fn all_paths(value: &Value) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::Object(map) => {
+                for (key, child) in map {
+                    match child {
+                        Value::String(text) if key == "path" => found.push(text.clone()),
+                        _ => pending.push(child),
+                    }
+                }
+            }
+            Value::Array(items) => pending.extend(items),
+            _ => {}
+        }
+    }
+    found
 }
 
 fn strings<'a>(values: &'a Value, field: &str) -> Vec<&'a str> {
@@ -381,6 +406,41 @@ async fn full_scan_lists_matched_and_unmatched_files() {
         ])
     );
     assert!(!body.to_string().contains("notes.txt"));
+}
+
+#[tokio::test]
+async fn reported_paths_are_not_windows_verbatim_paths() {
+    // `std::fs::canonicalize` returns `\\?\C:\…` on Windows; the app must report `C:\…`.
+    // On other systems the check always holds.
+    let app = TestApp::start().await;
+    app.mount_token(1).await;
+    standard_library(&app).await;
+    for kind in ["tracks", "albums", "artists"] {
+        let (status, body) = app.scan(kind).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let paths = all_paths(&body);
+        assert!(!paths.is_empty(), "{body}");
+        for path in &paths {
+            assert!(!path.starts_with(r"\\?\"), "{kind}: {path}");
+            assert!(Path::new(path).is_absolute(), "{kind}: {path}");
+        }
+    }
+
+    // The same with a library root and a relative path.
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("music");
+    write_wav(&root.join("album").join("untagged.wav"), None, None);
+    let app =
+        TestApp::start_with(&[("RUSTMUSIC_LIBRARY_ROOT", root.to_str().unwrap().to_owned())]).await;
+    app.mount_token(0).await;
+    let (status, body) = app.get("/spotify/tracks", &[("path", "album")]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let expected = dunce::canonicalize(&root)
+        .unwrap()
+        .join("album")
+        .join("untagged.wav");
+    assert_eq!(all_paths(&body), [expected.to_string_lossy().into_owned()]);
+    assert!(!all_paths(&body)[0].starts_with(r"\\?\"), "{body}");
 }
 
 #[tokio::test]

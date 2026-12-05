@@ -1688,6 +1688,7 @@ dependencies = [
  "actix-cors",
  "actix-web",
  "dotenvy",
+ "dunce",
  "env_logger",
  "futures-util",
  "lofty",

@@ -99,6 +99,9 @@ pub fn is_inside(path: &Path, root: &Path) -> bool {
 
 /// Turns the `path` query parameter into the canonical folder to scan.
 ///
+/// Canonicalisation uses [`dunce::canonicalize`]: on Windows it gives the usual `C:\Music` form
+/// instead of the verbatim `\\?\C:\Music` form, like the library root from the configuration.
+///
 /// A relative path is taken relative to the library root when one is set. With a library root,
 /// a path outside it is refused (403) even when it does not exist, so the answer does not reveal
 /// which folders exist elsewhere.
@@ -116,7 +119,7 @@ pub fn resolve_folder(raw: &str, library_root: Option<&Path>) -> Result<PathBuf,
     };
     let outside = AppError::forbidden("path is outside the library root");
 
-    match fs::canonicalize(&candidate) {
+    match dunce::canonicalize(&candidate) {
         Ok(canonical) => {
             if library_root.is_some_and(|root| !is_inside(&canonical, root)) {
                 return Err(outside);
@@ -295,7 +298,7 @@ mod tests {
         fs::create_dir_all(&inside).unwrap();
         fs::create_dir_all(&outside).unwrap();
         fs::write(root.join("file.mp3"), b"x").unwrap();
-        let root = fs::canonicalize(&root).unwrap();
+        let root = dunce::canonicalize(&root).unwrap();
 
         let resolved = resolve_folder(inside.to_str().unwrap(), Some(&root)).unwrap();
         assert_eq!(resolved, root.join("album"));
@@ -337,8 +340,18 @@ mod tests {
         );
         assert_eq!(
             resolve_folder(outside.to_str().unwrap(), None).unwrap(),
-            fs::canonicalize(&outside).unwrap()
+            dunce::canonicalize(&outside).unwrap()
         );
+        for path in [
+            resolved,
+            resolve_folder(outside.to_str().unwrap(), None).unwrap(),
+        ] {
+            assert!(
+                !path.to_string_lossy().starts_with(r"\\?\"),
+                "{}",
+                path.display()
+            );
+        }
     }
 
     #[test]

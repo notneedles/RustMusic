@@ -239,8 +239,12 @@ pub fn parse_origins(raw: &str) -> Result<Vec<String>, String> {
 }
 
 /// Parses the library root and returns its canonical form.
+///
+/// On Windows this is the usual `C:\Music` form rather than the verbatim `\\?\C:\Music` form
+/// returned by [`std::fs::canonicalize`], so it compares equal to the folders resolved by
+/// [`crate::library::resolve_folder`] and reads well in the JSON answers.
 pub fn parse_library_root(raw: &str) -> Result<PathBuf, String> {
-    let canonical = std::fs::canonicalize(raw).map_err(|_| format!("`{raw}` does not exist"))?;
+    let canonical = dunce::canonicalize(raw).map_err(|_| format!("`{raw}` does not exist"))?;
     if canonical.is_dir() {
         Ok(canonical)
     } else {
@@ -402,7 +406,13 @@ mod tests {
         let config = config_from(&pairs).unwrap();
         assert_eq!(
             config.library_root,
-            Some(std::fs::canonicalize(dir.path()).unwrap())
+            Some(dunce::canonicalize(dir.path()).unwrap())
+        );
+        let root = config.library_root.unwrap();
+        assert!(
+            !root.to_string_lossy().starts_with(r"\\?\"),
+            "{}",
+            root.display()
         );
 
         let missing = dir.path().join("missing").to_str().unwrap().to_owned();
