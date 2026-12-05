@@ -21,15 +21,17 @@ before. From 5.3.0 on, new versions arrive by themselves.
   GitHub once for the latest release of RustMusic, without slowing the window. When it is
   newer, the archive for your system is downloaded, checked against the release's
   `SHA256SUMS.txt` (and GitHub's own checksum of the file) and its listed size, and the new
-  player is put in place of the old one, which is removed at the next start. Only the player
-  is replaced, never `rustmusic-server` or the other files; on macOS the whole application is
-  replaced, under the name and in the place you gave it. Nothing restarts by itself: a small
-  notice says "RustMusic … is installed." with **Restart now** and **Later**. Without a
-  connection, or when GitHub does not answer, nothing is shown except a line in Settings. No
-  account or key is used; GitHub sees the computer's address and the player's version. When
-  the player cannot install the new version itself (a folder it may not write to, an app
-  opened straight from the Downloads folder on macOS, a build for another system), it says
-  that the version is available and offers to open the releases page.
+  player is put in place of the old one. The old one is kept next to it as
+  `<name>.before-update` and removed at the next start. Only the player is replaced, never
+  `rustmusic-server` or the other files; on macOS the whole application is replaced, under
+  the name and in the place you gave it. Nothing restarts by itself: a small notice says
+  "RustMusic … is installed." with **Restart now** and **Later**. Without a connection, or
+  when GitHub does not answer, nothing is shown except a line in Settings. No account or key
+  is used; GitHub sees the computer's address and the player's version. When the player
+  cannot install the new version itself (a folder it may not write to, an app opened straight
+  from the Downloads folder on macOS, a build for another system, or a download that failed
+  its checks), a notice says "RustMusic … is available." with **Open the releases page** and
+  **Later**.
 - **Updates** in Settings: the switch "Update automatically", a line saying where updates are,
   **Check now** (also with the switch off) and **Restart now**.
 - `rustmusic --update` looks for a new version, installs it, prints one line and exits with

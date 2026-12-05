@@ -476,9 +476,14 @@ release's own `SHA256SUMS.txt`, and the one GitHub shows for the file when it sh
 the player is taken out of the archive (on macOS, the whole `RustMusic.app`); an archive with
 anything unusual in it (links, paths that leave the archive, more than 500 MB) is refused. The
 new program must then answer `--version` with the new version before it replaces anything.
-The old program is renamed to `rustmusic.old` (`rustmusic.exe.old` on Windows,
-`<name>.app.old` on macOS) next to it, and removed at the next start. If anything fails, the
-running player stays as it was.
+The old program is renamed to `rustmusic.before-update` (`rustmusic.exe.before-update` on
+Windows, `<name>.app.before-update` on macOS) next to it, and removed at the next start. If
+anything fails, the running player stays as it was.
+
+These checks catch a damaged, incomplete or swapped download and a file that differs from what
+the release lists. They cannot tell whether the release itself was published by the right
+person: the update trusts the RustMusic repository on GitHub exactly as a manual download from
+it does.
 
 **Switching it off.** Open **Settings** and switch off "Update automatically". The player then
 never looks for a new version by itself. **Check now** in the same section still looks for one
@@ -491,9 +496,11 @@ server error), and 1 when a new version was found but could not be installed. (O
 player is a window program, so its output only shows when redirected, for example
 `rustmusic.exe --update > update.txt`.)
 
-**When it cannot install by itself**, the player says that a new version is available and
-offers a button that opens the [releases page](https://github.com/notneedles/RustMusic/releases/latest)
-in your browser:
+**When it cannot install by itself**, a small notice says "RustMusic 5.4.0 is available." with
+**Open the releases page**, which opens the
+[releases page](https://github.com/notneedles/RustMusic/releases/latest) in your browser, and
+**Later**, which hides it until the next start. Settings says why, with the same button. This
+happens in these cases, and also when downloading or checking the new version failed:
 
 - The player's folder cannot be written by your user, for example when it was put in a system
   folder by an administrator: "5.4.0 is available, but RustMusic cannot write to its folder."

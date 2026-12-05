@@ -4,9 +4,10 @@
 # Runs a copy of a shipped player with `--update` and RUSTMUSIC_UPDATE_API pointing at a closed
 # port on this machine. Published programs never read that variable (only builds with the
 # `update-test-hooks` feature do), so the player must ask the real api.github.com over HTTPS:
-# it then says it is up to date (status 0), or that it could not check (status 2) when the
-# runner's shared address is rate-limited. Status 1, or any sign that it tried 127.0.0.1,
-# fails the check. The copy keeps the built program safe whatever happens.
+# it then says that it is up to date or that it installed a new version (status 0), or that
+# it could not check (status 2) when the runner's shared address is rate-limited. Status 1,
+# or any sign that it tried 127.0.0.1, fails the check. The copy keeps the built program safe
+# whatever happens.
 set -euo pipefail
 
 player=$1
@@ -27,8 +28,9 @@ if grep -q '127\.0\.0\.1' "$work/update.log"; then
 fi
 case "$status" in
   0)
-    if ! grep -q 'is up to date' "$work/update.log"; then
-      echo "::error::the shipped player did not say that it is up to date"
+    # Up to date, or installed (a dry run of older code really updates its copy).
+    if ! grep -q -E 'is up to date|is installed' "$work/update.log"; then
+      echo "::error::the shipped player said neither that it is up to date nor that it installed a new version"
       exit 1
     fi
     ;;
