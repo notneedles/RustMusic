@@ -1,18 +1,22 @@
-//! RustMusic: an HTTP API that scans a local music folder, reads the audio tags, looks each
-//! track up on the Spotify Web API and returns tracks, albums and artists as JSON.
+//! RustMusic: a local music library server. It reads a folder of music files and serves their
+//! tags, their cover images and the files themselves over HTTP. It works fully offline; when
+//! online extras are on, it can also fetch a missing album cover from the Cover Art Archive and
+//! look up details of a track on MusicBrainz.
 //!
-//! The binary (`src/main.rs`) reads the [`Config`] and calls [`run`]; tests call [`run`] with
-//! their own listener to start the app in-process.
+//! The binary (`src/main.rs`) reads the [`Config`] and calls [`run`]; tests call [`run`] or
+//! [`run_with_state`] with their own listener to start the app in-process.
 
+pub mod cache;
 pub mod config;
+pub mod covers;
 pub mod error;
 pub mod grouping;
 pub mod host;
 pub mod library;
-pub mod matching;
 pub mod models;
+pub mod online;
 pub mod routes;
-pub mod spotify;
+pub mod text;
 
 use std::io;
 use std::net::TcpListener;
@@ -25,28 +29,43 @@ use actix_web::{App, HttpServer, web};
 
 pub use config::Config;
 pub use error::AppError;
+pub use routes::AppState;
 
 use host::{HostPolicy, host_guard};
-use routes::AppState;
-use spotify::SpotifyClient;
 
 /// Starts the server on `listener`. The returned [`Server`] must be awaited or spawned.
 pub fn run(config: Config, listener: TcpListener) -> io::Result<Server> {
+    let state = web::Data::new(AppState::new(&config).map_err(io::Error::other)?);
+    run_with_state(&config, state, listener)
+}
+
+/// Starts the server on `listener` with an existing state, which the caller may keep to look
+/// at the caches. The returned [`Server`] must be awaited or spawned.
+pub fn run_with_state(
+    config: &Config,
+    state: web::Data<AppState>,
+    listener: TcpListener,
+) -> io::Result<Server> {
     let address = listener.local_addr()?;
-    let spotify = SpotifyClient::new(&config).map_err(io::Error::other)?;
-    let state = web::Data::new(AppState {
-        spotify,
-        library_root: config.library_root.clone(),
-    });
     let host_policy = web::Data::new(HostPolicy::for_bound_addr(address));
-    let origins = config.allowed_origins;
+    let origins = config.allowed_origins.clone();
 
     let server = HttpServer::new(move || {
         let cors = origins
             .iter()
             .fold(Cors::default(), |cors, origin| cors.allowed_origin(origin))
             .allowed_methods(["GET"])
-            .allowed_headers([header::ACCEPT, header::CONTENT_TYPE, header::AUTHORIZATION])
+            .allowed_headers([
+                header::ACCEPT,
+                header::CONTENT_TYPE,
+                header::AUTHORIZATION,
+                header::RANGE,
+            ])
+            .expose_headers([
+                header::CONTENT_RANGE,
+                header::ACCEPT_RANGES,
+                header::CONTENT_LENGTH,
+            ])
             .max_age(3600);
 
         App::new()

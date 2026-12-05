@@ -39,6 +39,13 @@ fn main() -> ExitCode {
         ),
         Err(error) => log::warn!("cannot read the listening address: {error}"),
     }
+    if config.online {
+        log::info!(
+            "online extras are on: missing covers and lookups may ask MusicBrainz and the Cover Art Archive (set RUSTMUSIC_ONLINE=false to turn them off)"
+        );
+    } else {
+        log::info!("online extras are off: no outgoing requests are made");
+    }
 
     let result = actix_web::rt::System::new()
         .block_on(async move { rustmusic::run(config, listener)?.await });

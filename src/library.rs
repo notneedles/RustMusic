@@ -1,68 +1,72 @@
-//! Resolving the requested folder, walking it and reading audio tags.
+//! Resolving the requested paths, walking folders and reading audio tags.
 //!
 //! Everything here is blocking filesystem work; callers run it on a blocking thread.
 
+use std::collections::HashMap;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
 use lofty::config::ParseOptions;
-use lofty::prelude::{Accessor, TaggedFileExt};
+use lofty::prelude::{Accessor, AudioFile, ItemKey, TaggedFileExt};
 use lofty::probe::Probe;
+use lofty::tag::Tag;
 
 use crate::error::AppError;
+use crate::models::{Skipped, Track};
+use crate::text::{encode_query_value, stable_id, truncate};
 
-/// File extensions (lower case) whose tags can be read. Each one is a format the `lofty` crate
-/// reads: MPEG audio, FLAC, WAV, AIFF, MP4/M4A, AAC (ADTS), Ogg Vorbis, Opus, Speex, Monkey's
-/// Audio, WavPack and Musepack. WMA is not supported.
-pub const SUPPORTED_EXTENSIONS: &[&str] = &[
-    "aac", "aif", "aiff", "ape", "flac", "m4a", "mp3", "mpc", "ogg", "opus", "spx", "wav", "wv",
+/// File extensions (lower case) of the supported audio formats, with the content type used to
+/// stream them. Each one is a format the `lofty` crate reads: MPEG audio, FLAC, WAV, AIFF,
+/// MP4/M4A, AAC (ADTS), Ogg Vorbis, Opus, Speex, Monkey's Audio, WavPack and Musepack.
+pub const SUPPORTED_FORMATS: &[(&str, &str)] = &[
+    ("aac", "audio/aac"),
+    ("aif", "audio/aiff"),
+    ("aiff", "audio/aiff"),
+    ("ape", "audio/x-ape"),
+    ("flac", "audio/flac"),
+    ("m4a", "audio/mp4"),
+    ("mp3", "audio/mpeg"),
+    ("mpc", "audio/x-musepack"),
+    ("ogg", "audio/ogg"),
+    ("opus", "audio/ogg"),
+    ("spx", "audio/ogg"),
+    ("wav", "audio/wav"),
+    ("wv", "audio/x-wavpack"),
 ];
 
-/// Whether the file's extension is one of [`SUPPORTED_EXTENSIONS`] (case-insensitive).
-pub fn is_supported_audio(path: &Path) -> bool {
+/// Number of files whose tags are kept in memory by default.
+pub const TAG_CACHE_CAPACITY: usize = 100_000;
+/// Longest error text kept in a `skipped` reason.
+const MAX_REASON_LEN: usize = 200;
+
+/// The lower-case extension of `path`, if it has one.
+pub fn extension(path: &Path) -> Option<String> {
     path.extension()
         .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            SUPPORTED_EXTENSIONS
-                .iter()
-                .any(|supported| ext.eq_ignore_ascii_case(supported))
-        })
+        .map(str::to_ascii_lowercase)
 }
 
-/// Tags read from one file.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct FileTags {
-    pub artist: Option<String>,
-    pub title: Option<String>,
+/// The content type used to stream an audio file, or `None` when the format is not supported.
+pub fn audio_content_type(path: &Path) -> Option<&'static str> {
+    let ext = extension(path)?;
+    SUPPORTED_FORMATS
+        .iter()
+        .find(|(supported, _)| *supported == ext)
+        .map(|(_, content_type)| *content_type)
 }
 
-/// A supported audio file found by the scan.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AudioFile {
-    pub path: PathBuf,
-    /// The tags, or `None` when the file could not be parsed.
-    pub tags: Option<FileTags>,
+/// Whether the file's extension is a supported audio format (case-insensitive).
+pub fn is_supported_audio(path: &Path) -> bool {
+    audio_content_type(path).is_some()
 }
 
-impl AudioFile {
-    /// The path as a string for JSON output.
-    pub fn display_path(&self) -> String {
-        self.path.to_string_lossy().into_owned()
-    }
-
-    /// The title tag, or the file name without its extension.
-    pub fn title(&self) -> String {
-        self.tags
-            .as_ref()
-            .and_then(|tags| tags.title.clone())
-            .unwrap_or_else(|| file_stem(&self.path))
-    }
-
-    /// The artist tag, if any.
-    pub fn artist(&self) -> Option<String> {
-        self.tags.as_ref().and_then(|tags| tags.artist.clone())
-    }
+/// The path as a string for JSON output.
+pub fn display_path(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
 }
 
 fn file_stem(path: &Path) -> String {
@@ -97,15 +101,28 @@ pub fn is_inside(path: &Path, root: &Path) -> bool {
     path.starts_with(root)
 }
 
-/// Turns the `path` query parameter into the canonical folder to scan.
+/// What the `path` parameter must name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Expect {
+    /// A folder to scan.
+    Folder,
+    /// A file with a supported audio extension.
+    AudioFile,
+}
+
+/// Turns the `path` query parameter into a canonical folder or audio file.
 ///
 /// Canonicalisation uses [`dunce::canonicalize`]: on Windows it gives the usual `C:\Music` form
 /// instead of the verbatim `\\?\C:\Music` form, like the library root from the configuration.
 ///
 /// A relative path is taken relative to the library root when one is set. With a library root,
 /// a path outside it is refused (403) even when it does not exist, so the answer does not reveal
-/// which folders exist elsewhere.
-pub fn resolve_folder(raw: &str, library_root: Option<&Path>) -> Result<PathBuf, AppError> {
+/// which paths exist elsewhere.
+pub fn resolve(
+    raw: &str,
+    library_root: Option<&Path>,
+    expect: Expect,
+) -> Result<PathBuf, AppError> {
     if raw.trim().is_empty() {
         return Err(AppError::bad_request("missing parameter: path"));
     }
@@ -124,10 +141,16 @@ pub fn resolve_folder(raw: &str, library_root: Option<&Path>) -> Result<PathBuf,
             if library_root.is_some_and(|root| !is_inside(&canonical, root)) {
                 return Err(outside);
             }
-            if canonical.is_dir() {
-                Ok(canonical)
-            } else {
-                Err(AppError::bad_request("path is not a folder"))
+            match expect {
+                Expect::Folder if canonical.is_dir() => Ok(canonical),
+                Expect::Folder => Err(AppError::bad_request("path is not a folder")),
+                Expect::AudioFile if !canonical.is_file() => {
+                    Err(AppError::bad_request("path is not a file"))
+                }
+                Expect::AudioFile if !is_supported_audio(&canonical) => {
+                    Err(AppError::bad_request("path is not a supported audio file"))
+                }
+                Expect::AudioFile => Ok(canonical),
             }
         }
         Err(error) => {
@@ -137,7 +160,10 @@ pub fn resolve_folder(raw: &str, library_root: Option<&Path>) -> Result<PathBuf,
                 return Err(outside);
             }
             if error.kind() == ErrorKind::NotFound {
-                Err(AppError::not_found("folder not found"))
+                Err(AppError::not_found(match expect {
+                    Expect::Folder => "folder not found",
+                    Expect::AudioFile => "file not found",
+                }))
             } else {
                 log::error!("cannot resolve {}: {error}", candidate.display());
                 Err(AppError::Internal)
@@ -146,11 +172,209 @@ pub fn resolve_folder(raw: &str, library_root: Option<&Path>) -> Result<PathBuf,
     }
 }
 
-/// Walks `root` recursively and returns the supported audio files with their tags, ordered by
-/// path. Other files are skipped. Symbolic links are not followed, so the scan cannot leave the
-/// folder or loop. Unreadable sub-folders are skipped with a warning; an unreadable `root` is an
-/// error.
-pub fn scan(root: &Path) -> Result<Vec<AudioFile>, AppError> {
+/// Tags and audio properties read from one file. Missing values are `None`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FileInfo {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub album_artist: Option<String>,
+    pub track_number: Option<u32>,
+    pub disc_number: Option<u32>,
+    pub year: Option<u32>,
+    pub genre: Option<String>,
+    pub duration_ms: Option<u64>,
+    pub bitrate_kbps: Option<u32>,
+    pub sample_rate_hz: Option<u32>,
+    pub channels: Option<u8>,
+}
+
+/// The information read from a file, or why it could not be read.
+pub type ReadResult = Result<Arc<FileInfo>, String>;
+
+fn non_empty(value: Option<impl AsRef<str>>) -> Option<String> {
+    value
+        .map(|text| text.as_ref().trim().to_owned())
+        .filter(|text| !text.is_empty())
+}
+
+fn leading_year(text: &str) -> Option<u32> {
+    let digits: String = text.trim().chars().take(4).collect();
+    if digits.len() == 4 && digits.chars().all(|c| c.is_ascii_digit()) {
+        digits.parse().ok().filter(|year| *year > 0)
+    } else {
+        None
+    }
+}
+
+fn year_of(tag: &Tag) -> Option<u32> {
+    if let Some(date) = tag.date()
+        && date.year > 0
+    {
+        return Some(u32::from(date.year));
+    }
+    [
+        ItemKey::Year,
+        ItemKey::RecordingDate,
+        ItemKey::ReleaseDate,
+        ItemKey::OriginalReleaseDate,
+    ]
+    .into_iter()
+    .filter_map(|key| tag.get_string(key))
+    .find_map(leading_year)
+}
+
+/// Reads the tags and audio properties of one file. Fails when the file cannot be parsed as
+/// audio; a file without tags gives empty tags.
+pub fn read_info(path: &Path) -> Result<FileInfo, String> {
+    // Reading the audio properties also makes the parser reject files that only carry an
+    // audio extension. Pictures are only read by `GET /cover`.
+    let options = ParseOptions::new().read_cover_art(false);
+    let tagged = Probe::open(path)
+        .and_then(|probe| probe.options(options).read())
+        .map_err(|error| error.to_string())?;
+
+    let properties = tagged.properties();
+    let mut info = FileInfo {
+        duration_ms: u64::try_from(properties.duration().as_millis())
+            .ok()
+            .filter(|ms| *ms > 0),
+        bitrate_kbps: properties
+            .audio_bitrate()
+            .or_else(|| properties.overall_bitrate())
+            .filter(|kbps| *kbps > 0),
+        sample_rate_hz: properties.sample_rate().filter(|hz| *hz > 0),
+        channels: properties.channels().filter(|count| *count > 0),
+        ..FileInfo::default()
+    };
+
+    if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
+        info.title = non_empty(tag.title());
+        info.artist = non_empty(tag.artist());
+        info.album = non_empty(tag.album());
+        info.album_artist = non_empty(tag.get_string(ItemKey::AlbumArtist));
+        info.track_number = tag.track().filter(|number| *number > 0);
+        info.disc_number = tag.disk().filter(|number| *number > 0);
+        info.year = year_of(tag);
+        info.genre = non_empty(tag.genre());
+    }
+    Ok(info)
+}
+
+/// In-memory cache of the information read from each file, valid while the file's size and
+/// modification time are unchanged. When it is full, the least recently used tenth is dropped.
+pub struct TagCache {
+    entries: Mutex<HashMap<PathBuf, CachedInfo>>,
+    capacity: usize,
+    parses: AtomicU64,
+    clock: AtomicU64,
+}
+
+struct CachedInfo {
+    size: u64,
+    modified: SystemTime,
+    last_used: u64,
+    info: ReadResult,
+}
+
+impl TagCache {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+            capacity: capacity.max(1),
+            parses: AtomicU64::new(0),
+            clock: AtomicU64::new(0),
+        }
+    }
+
+    /// The information of the file at `path`, whose size and modification time are given;
+    /// read from the file only when the cache has nothing valid for it.
+    pub fn read(&self, path: &Path, size: u64, modified: Option<SystemTime>) -> ReadResult {
+        let now = self.clock.fetch_add(1, Ordering::Relaxed);
+        if let Some(modified) = modified {
+            let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(entry) = entries.get_mut(path)
+                && entry.size == size
+                && entry.modified == modified
+            {
+                entry.last_used = now;
+                return entry.info.clone();
+            }
+        }
+
+        self.parses.fetch_add(1, Ordering::Relaxed);
+        let info = read_info(path).map(Arc::new).map_err(|error| {
+            log::debug!("cannot read {}: {error}", path.display());
+            error
+        });
+
+        // Without a modification time a change could go unnoticed, so nothing is cached.
+        if let Some(modified) = modified {
+            let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+            if !entries.contains_key(path) && entries.len() >= self.capacity {
+                self.evict(&mut entries);
+            }
+            entries.insert(
+                path.to_path_buf(),
+                CachedInfo {
+                    size,
+                    modified,
+                    last_used: now,
+                    info: info.clone(),
+                },
+            );
+        }
+        info
+    }
+
+    /// Reads the size and modification time of `path`, then its information.
+    pub fn read_path(&self, path: &Path) -> io::Result<(u64, ReadResult)> {
+        let metadata = fs::metadata(path)?;
+        let size = metadata.len();
+        Ok((size, self.read(path, size, metadata.modified().ok())))
+    }
+
+    /// Drops the least recently used tenth of the entries.
+    fn evict(&self, entries: &mut HashMap<PathBuf, CachedInfo>) {
+        let mut used: Vec<u64> = entries.values().map(|entry| entry.last_used).collect();
+        used.sort_unstable();
+        let count = (self.capacity / 10).max(1);
+        if let Some(&cutoff) = used.get(count.saturating_sub(1)) {
+            entries.retain(|_, entry| entry.last_used > cutoff);
+        }
+    }
+
+    /// Number of times a file was actually parsed (for diagnostics and tests).
+    pub fn parse_count(&self) -> u64 {
+        self.parses.load(Ordering::Relaxed)
+    }
+
+    /// Number of cached files.
+    pub fn len(&self) -> usize {
+        self.entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// A supported audio file found by a scan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScannedFile {
+    pub path: PathBuf,
+    pub size: u64,
+    pub info: ReadResult,
+}
+
+/// Walks `root` recursively and returns the supported audio files with their information,
+/// ordered by path. Other files are ignored. Symbolic links are not followed, so the scan cannot
+/// leave the folder or loop. Unreadable sub-folders are skipped with a warning; an unreadable
+/// `root` is an error.
+pub fn scan(root: &Path, cache: &TagCache) -> Result<Vec<ScannedFile>, AppError> {
     let mut files = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     let mut first = true;
@@ -185,10 +409,18 @@ pub fn scan(root: &Path) -> Result<Vec<AudioFile>, AppError> {
             if file_type.is_dir() {
                 pending.push(path);
             } else if file_type.is_file() && is_supported_audio(&path) {
-                let tags = read_tags(&path);
-                files.push(AudioFile { path, tags });
+                // The same call as for single files, so both see the same modification time.
+                let (size, modified) = match fs::metadata(&path) {
+                    Ok(metadata) => (metadata.len(), metadata.modified().ok()),
+                    Err(error) => {
+                        log::warn!("skipping {}: {error}", path.display());
+                        continue;
+                    }
+                };
+                let info = cache.read(&path, size, modified);
+                files.push(ScannedFile { path, size, info });
             } else {
-                log::debug!("skipping {}", path.display());
+                log::debug!("ignoring {}", path.display());
             }
         }
     }
@@ -197,46 +429,97 @@ pub fn scan(root: &Path) -> Result<Vec<AudioFile>, AppError> {
     Ok(files)
 }
 
-fn non_empty(value: Option<std::borrow::Cow<'_, str>>) -> Option<String> {
-    value
-        .map(|text| text.trim().to_owned())
-        .filter(|text| !text.is_empty())
+/// Builds the track answered for an audio file.
+pub fn track_from(path: &Path, size: u64, info: &FileInfo) -> Track {
+    let display = display_path(path);
+    let encoded = encode_query_value(&display);
+    Track {
+        id: stable_id(&format!("track:{display}")),
+        title: info.title.clone().unwrap_or_else(|| file_stem(path)),
+        artist: info.artist.clone(),
+        album: info.album.clone(),
+        album_artist: info.album_artist.clone(),
+        track_number: info.track_number,
+        disc_number: info.disc_number,
+        year: info.year,
+        genre: info.genre.clone(),
+        duration_ms: info.duration_ms,
+        bitrate_kbps: info.bitrate_kbps,
+        sample_rate_hz: info.sample_rate_hz,
+        channels: info.channels,
+        format: extension(path).unwrap_or_default(),
+        size_bytes: size,
+        stream_url: format!("/stream?path={encoded}"),
+        cover_url: format!("/cover?path={encoded}"),
+        lookup_url: format!("/lookup?path={encoded}"),
+        path: display,
+    }
 }
 
-/// Reads the artist and title tags. Returns `None` when the file cannot be parsed, and empty
-/// tags when it has none.
-pub fn read_tags(path: &Path) -> Option<FileTags> {
-    // Reading the audio properties too makes the parser reject files that only carry an audio
-    // extension.
-    let options = ParseOptions::new().read_cover_art(false);
-    let tagged = match Probe::open(path).and_then(|probe| probe.options(options).read()) {
-        Ok(tagged) => tagged,
-        Err(error) => {
-            log::debug!("cannot read tags of {}: {error}", path.display());
-            return None;
+/// The reason given for a file that could not be read.
+pub fn skipped_reason(error: &str) -> String {
+    truncate(
+        &format!("the file could not be read as audio: {error}"),
+        MAX_REASON_LEN,
+    )
+}
+
+/// Splits scanned files into tracks and skipped files, both in path order.
+pub fn tracks_and_skipped(files: Vec<ScannedFile>) -> (Vec<Track>, Vec<Skipped>) {
+    let mut tracks = Vec::new();
+    let mut skipped = Vec::new();
+    for file in files {
+        match &file.info {
+            Ok(info) => tracks.push(track_from(&file.path, file.size, info)),
+            Err(error) => skipped.push(Skipped {
+                path: display_path(&file.path),
+                reason: skipped_reason(error),
+            }),
         }
-    };
-    let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) else {
-        return Some(FileTags::default());
-    };
-    Some(FileTags {
-        artist: non_empty(tag.artist()),
-        title: non_empty(tag.title()),
-    })
+    }
+    (tracks, skipped)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lofty::config::WriteOptions;
+    use lofty::tag::{TagExt, TagType};
+
+    /// Writes a short silent PCM WAV file (8 kHz, mono, 16 bits, 100 ms).
+    fn write_wav(path: &Path, title: Option<&str>) {
+        let data_len: u32 = 1600;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&8000u32.to_le_bytes());
+        bytes.extend_from_slice(&16000u32.to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+        bytes.resize(bytes.len() + data_len as usize, 0);
+        fs::write(path, bytes).unwrap();
+        if let Some(title) = title {
+            let mut tag = Tag::new(TagType::RiffInfo);
+            tag.set_title(title.to_owned());
+            tag.save_to_path(path, WriteOptions::default()).unwrap();
+        }
+    }
 
     #[test]
     fn supported_extensions_are_known_to_lofty() {
-        for ext in SUPPORTED_EXTENSIONS {
+        for (ext, content_type) in SUPPORTED_FORMATS {
             assert!(
                 lofty::file::FileType::from_ext(ext).is_some(),
                 "{ext} is not a lofty format"
             );
             assert_eq!(*ext, ext.to_lowercase());
+            assert!(content_type.starts_with("audio/"), "{content_type}");
         }
     }
 
@@ -248,25 +531,30 @@ mod tests {
         assert!(!is_supported_audio(Path::new("/m/song.wma")));
         assert!(!is_supported_audio(Path::new("/m/cover.jpg")));
         assert!(!is_supported_audio(Path::new("/m/mp3")));
+        assert_eq!(audio_content_type(Path::new("a.MP3")), Some("audio/mpeg"));
+        assert_eq!(audio_content_type(Path::new("a.flac")), Some("audio/flac"));
     }
 
     #[test]
-    fn title_falls_back_to_the_file_name() {
-        let file = AudioFile {
-            path: PathBuf::from("/m/My Song.final.mp3"),
-            tags: None,
-        };
-        assert_eq!(file.title(), "My Song.final");
-        assert_eq!(file.artist(), None);
-        let tagged = AudioFile {
-            path: PathBuf::from("/m/x.mp3"),
-            tags: Some(FileTags {
-                artist: Some("A".into()),
-                title: Some("T".into()),
-            }),
-        };
-        assert_eq!(tagged.title(), "T");
-        assert_eq!(tagged.artist().as_deref(), Some("A"));
+    fn years_are_read_from_the_start_of_dates() {
+        assert_eq!(leading_year("2001"), Some(2001));
+        assert_eq!(leading_year(" 1999-03-12 "), Some(1999));
+        assert_eq!(leading_year("99"), None);
+        assert_eq!(leading_year("0000"), None);
+        assert_eq!(leading_year("circa 2001"), None);
+    }
+
+    #[test]
+    fn tracks_fall_back_to_the_file_name_and_encode_their_addresses() {
+        let track = track_from(Path::new("/m/My Song.final.mp3"), 42, &FileInfo::default());
+        assert_eq!(track.title, "My Song.final");
+        assert_eq!(track.artist, None);
+        assert_eq!(track.format, "mp3");
+        assert_eq!(track.size_bytes, 42);
+        assert_eq!(track.stream_url, "/stream?path=%2Fm%2FMy%20Song.final.mp3");
+        assert_eq!(track.cover_url, "/cover?path=%2Fm%2FMy%20Song.final.mp3");
+        assert_eq!(track.lookup_url, "/lookup?path=%2Fm%2FMy%20Song.final.mp3");
+        assert_eq!(track.id, stable_id("track:/m/My Song.final.mp3"));
     }
 
     #[test]
@@ -290,7 +578,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_folder_checks_the_library_root() {
+    fn resolve_checks_the_library_root_and_the_kind_of_path() {
         let base = tempfile::tempdir().unwrap();
         let root = base.path().join("library");
         let inside = root.join("album");
@@ -298,76 +586,138 @@ mod tests {
         fs::create_dir_all(&inside).unwrap();
         fs::create_dir_all(&outside).unwrap();
         fs::write(root.join("file.mp3"), b"x").unwrap();
+        fs::write(root.join("notes.txt"), b"x").unwrap();
         let root = dunce::canonicalize(&root).unwrap();
+        let folder = |raw: &str| resolve(raw, Some(&root), Expect::Folder);
+        let file = |raw: &str| resolve(raw, Some(&root), Expect::AudioFile);
 
-        let resolved = resolve_folder(inside.to_str().unwrap(), Some(&root)).unwrap();
+        let resolved = folder(inside.to_str().unwrap()).unwrap();
         assert_eq!(resolved, root.join("album"));
-        assert_eq!(
-            resolve_folder("album", Some(&root)).unwrap(),
-            root.join("album")
-        );
-        assert_eq!(resolve_folder(".", Some(&root)).unwrap(), root);
+        assert_eq!(folder("album").unwrap(), root.join("album"));
+        assert_eq!(folder(".").unwrap(), root);
+        assert_eq!(file("file.mp3").unwrap(), root.join("file.mp3"));
 
         let forbidden = AppError::forbidden("path is outside the library root");
-        assert_eq!(
-            resolve_folder(outside.to_str().unwrap(), Some(&root)),
-            Err(forbidden.clone())
-        );
-        assert_eq!(
-            resolve_folder("../other", Some(&root)),
-            Err(forbidden.clone())
-        );
-        assert_eq!(
-            resolve_folder("../missing", Some(&root)),
-            Err(forbidden.clone())
-        );
-        assert_eq!(
-            resolve_folder("/definitely/not/here", Some(&root)),
-            Err(forbidden)
-        );
+        for raw in [
+            outside.to_str().unwrap(),
+            "../other",
+            "../missing",
+            "/definitely/not/here",
+        ] {
+            assert_eq!(folder(raw), Err(forbidden.clone()), "{raw}");
+            assert_eq!(file(raw), Err(forbidden.clone()), "{raw}");
+        }
 
         assert_eq!(
-            resolve_folder("missing", Some(&root)),
+            folder("missing"),
             Err(AppError::not_found("folder not found"))
         );
         assert_eq!(
-            resolve_folder("file.mp3", Some(&root)),
+            file("missing.mp3"),
+            Err(AppError::not_found("file not found"))
+        );
+        assert_eq!(
+            folder("file.mp3"),
             Err(AppError::bad_request("path is not a folder"))
         );
         assert_eq!(
-            resolve_folder("  ", Some(&root)),
+            file("album"),
+            Err(AppError::bad_request("path is not a file"))
+        );
+        assert_eq!(
+            file("notes.txt"),
+            Err(AppError::bad_request("path is not a supported audio file"))
+        );
+        assert_eq!(
+            folder("  "),
             Err(AppError::bad_request("missing parameter: path"))
         );
         assert_eq!(
-            resolve_folder(outside.to_str().unwrap(), None).unwrap(),
+            file("a\0b"),
+            Err(AppError::bad_request("invalid parameter: path"))
+        );
+        assert_eq!(
+            resolve(outside.to_str().unwrap(), None, Expect::Folder).unwrap(),
             dunce::canonicalize(&outside).unwrap()
         );
-        for path in [
-            resolved,
-            resolve_folder(outside.to_str().unwrap(), None).unwrap(),
-        ] {
-            assert!(
-                !path.to_string_lossy().starts_with(r"\\?\"),
-                "{}",
-                path.display()
-            );
-        }
+        assert!(
+            !resolved.to_string_lossy().starts_with(r"\\?\"),
+            "{}",
+            resolved.display()
+        );
     }
 
     #[test]
-    fn scan_skips_other_files_and_sorts_by_path() {
+    fn scan_ignores_other_files_and_sorts_by_path() {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join("b/c")).unwrap();
         fs::write(dir.path().join("b/c/z.mp3"), b"not audio").unwrap();
-        fs::write(dir.path().join("a.flac"), b"not audio").unwrap();
+        write_wav(&dir.path().join("a.wav"), Some("A"));
         fs::write(dir.path().join("notes.txt"), b"text").unwrap();
 
-        let files = scan(dir.path()).unwrap();
+        let cache = TagCache::new(10);
+        let files = scan(dir.path(), &cache).unwrap();
         let names: Vec<_> = files
             .iter()
             .map(|f| f.path.strip_prefix(dir.path()).unwrap().to_owned())
             .collect();
-        assert_eq!(names, [PathBuf::from("a.flac"), PathBuf::from("b/c/z.mp3")]);
-        assert!(files.iter().all(|f| f.tags.is_none()));
+        assert_eq!(names, [PathBuf::from("a.wav"), PathBuf::from("b/c/z.mp3")]);
+        assert_eq!(files[0].info.as_ref().unwrap().title.as_deref(), Some("A"));
+        assert!(files[1].info.is_err());
+
+        let (tracks, skipped) = tracks_and_skipped(files);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(skipped.len(), 1);
+        assert!(
+            skipped[0]
+                .reason
+                .starts_with("the file could not be read as audio"),
+            "{}",
+            skipped[0].reason
+        );
+    }
+
+    #[test]
+    fn unchanged_files_are_not_parsed_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let song = dir.path().join("song.wav");
+        let other = dir.path().join("other.wav");
+        write_wav(&song, Some("First"));
+        write_wav(&other, None);
+
+        let cache = TagCache::new(10);
+        scan(dir.path(), &cache).unwrap();
+        assert_eq!(cache.parse_count(), 2);
+        scan(dir.path(), &cache).unwrap();
+        assert_eq!(cache.parse_count(), 2, "nothing changed");
+
+        // A different title changes the size, so the file is read again.
+        write_wav(&song, Some("A much longer second title"));
+        let files = scan(dir.path(), &cache).unwrap();
+        assert_eq!(cache.parse_count(), 3);
+        let titles: Vec<_> = files
+            .iter()
+            .map(|f| f.info.as_ref().unwrap().title.clone())
+            .collect();
+        assert_eq!(
+            titles,
+            [None, Some("A much longer second title".to_owned())]
+        );
+
+        let (_, info) = cache.read_path(&song).unwrap();
+        assert!(info.is_ok());
+        assert_eq!(cache.parse_count(), 3, "single reads use the cache too");
+    }
+
+    #[test]
+    fn the_tag_cache_is_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        for index in 0..5 {
+            write_wav(&dir.path().join(format!("{index}.wav")), None);
+        }
+        let cache = TagCache::new(3);
+        scan(dir.path(), &cache).unwrap();
+        assert!(cache.len() <= 3, "{}", cache.len());
+        assert!(!cache.is_empty());
     }
 }

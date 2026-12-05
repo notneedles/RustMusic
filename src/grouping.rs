@@ -1,263 +1,505 @@
-//! Grouping matched tracks into albums and artists.
+//! Grouping tracks into albums and artists, and searching them.
 //!
-//! * `tracks`: every matched file, ordered by path.
-//! * `albums`: each album once, ordered by name then id; `items` holds every scanned track of
-//!   the album, ordered by disc, track number, then path.
-//! * `artists`: each track artist once, ordered by name then id; `albums` holds the albums the
-//!   artist has a scanned track on, in album order.
-//!
-//! Nesting stops there: a track inside `album.items` has an album without items, and the
-//! artists listed inside tracks and albums carry no albums.
+//! * Tracks are ordered by path.
+//! * An album is identified by its name together with its album artist (or the track artist
+//!   when there is no album-artist tag), compared case-insensitively. Tracks without an album
+//!   tag belong to no album. The tracks of an album are ordered by disc, track number, then
+//!   title. Albums are ordered by artist, then name.
+//! * An artist is a track artist or album artist name, compared case-insensitively. Artists are
+//!   ordered by name.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
 
-use crate::models::{Album, Artist, Item};
+use crate::models::{Album, Artist, Track};
+use crate::text::{comparable, stable_id};
 
-/// Tracks, albums and artists built from the matched tracks.
-#[derive(Debug, Default, Clone, PartialEq)]
-pub struct Grouped {
-    pub tracks: Vec<Item>,
+/// Album artist shown when the tracks of an album have no common artist.
+pub const VARIOUS_ARTISTS: &str = "Various Artists";
+
+/// Tracks, albums and artists built from scanned tracks.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Library {
+    pub tracks: Vec<Track>,
     pub albums: Vec<Album>,
     pub artists: Vec<Artist>,
 }
 
-/// Identity of an album: its Spotify id, or its name when the id is missing.
-fn album_key(album: &Album) -> String {
-    if album.id.is_empty() {
-        format!("name:{}", album.name.to_lowercase())
-    } else {
-        format!("id:{}", album.id)
+/// The identity of the album a track belongs to, or `None` without an album tag.
+pub fn album_key(track: &Track) -> Option<String> {
+    let name = track.album.as_deref()?;
+    let artist = track
+        .album_artist
+        .as_deref()
+        .or(track.artist.as_deref())
+        .unwrap_or("");
+    Some(format!("{}\u{1f}{}", comparable(name), comparable(artist)))
+}
+
+/// The identity of an artist name.
+pub fn artist_key(name: &str) -> String {
+    comparable(name)
+}
+
+/// The artist shown for an album: the first album-artist tag; otherwise the track artist when
+/// all tracks share one (ignoring case); otherwise [`VARIOUS_ARTISTS`].
+pub fn album_artist(tracks: &[Track]) -> String {
+    if let Some(tagged) = tracks.iter().find_map(|track| track.album_artist.clone()) {
+        return tagged;
+    }
+    let mut artists = tracks.iter().map(|track| track.artist.as_deref());
+    match artists.next().flatten() {
+        Some(first)
+            if artists
+                .all(|other| other.is_some_and(|other| comparable(other) == comparable(first))) =>
+        {
+            first.to_owned()
+        }
+        _ => VARIOUS_ARTISTS.to_owned(),
     }
 }
 
-/// Identity of an artist: its Spotify id, or its name when the id is missing.
-fn artist_key(artist: &Artist) -> String {
-    if artist.id.is_empty() {
-        format!("name:{}", artist.name.to_lowercase())
-    } else {
-        format!("id:{}", artist.id)
-    }
+fn by_text(a: &str, b: &str) -> Ordering {
+    comparable(a).cmp(&comparable(b)).then_with(|| a.cmp(b))
 }
 
-fn by_name_then_id(a_name: &str, a_id: &str, b_name: &str, b_id: &str) -> Ordering {
-    a_name
-        .to_lowercase()
-        .cmp(&b_name.to_lowercase())
-        .then_with(|| a_name.cmp(b_name))
-        .then_with(|| a_id.cmp(b_id))
-}
-
-/// Removes the local nesting from a track so it can be embedded anywhere.
-fn flat_track(mut track: Item) -> Item {
-    track.album.items.clear();
-    for artist in &mut track.artists {
-        artist.albums.clear();
-    }
-    for artist in &mut track.album.artists {
-        artist.albums.clear();
-    }
-    track
-}
-
-/// Groups matched tracks into albums and artists. The result is deterministic.
-pub fn group(tracks: Vec<Item>) -> Grouped {
-    let mut tracks: Vec<Item> = tracks
-        .into_iter()
-        .map(|mut track| {
-            track.album.artist.clone_from(&track.artist);
-            flat_track(track)
+fn track_order(a: &Track, b: &Track) -> Ordering {
+    a.disc_number
+        .unwrap_or(1)
+        .cmp(&b.disc_number.unwrap_or(1))
+        .then_with(|| {
+            a.track_number
+                .unwrap_or(u32::MAX)
+                .cmp(&b.track_number.unwrap_or(u32::MAX))
         })
-        .collect();
+        .then_with(|| by_text(&a.title, &b.title))
+        .then_with(|| a.path.cmp(&b.path))
+}
+
+fn build_album(key: &str, mut tracks: Vec<Track>) -> Album {
+    // `tracks` is in path order here, so the name comes from the first file by path.
+    let name = tracks
+        .iter()
+        .find_map(|track| track.album.clone())
+        .unwrap_or_default();
+    let artist = album_artist(&tracks);
+    tracks.sort_by(track_order);
+    Album {
+        id: stable_id(&format!("album:{key}")),
+        name,
+        artist,
+        year: tracks.iter().filter_map(|track| track.year).min(),
+        track_count: tracks.len(),
+        duration_ms: tracks.iter().filter_map(|track| track.duration_ms).sum(),
+        cover_url: tracks
+            .first()
+            .map(|track| track.cover_url.clone())
+            .unwrap_or_default(),
+        tracks,
+    }
+}
+
+#[derive(Default)]
+struct ArtistEntry {
+    name: String,
+    track_count: usize,
+    album_keys: BTreeSet<String>,
+    loose_tracks: Vec<Track>,
+}
+
+/// Groups tracks into albums and artists. The result does not depend on the input order.
+pub fn build(mut tracks: Vec<Track>) -> Library {
     tracks.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.id.cmp(&b.id)));
 
-    // Albums, each with all of its scanned tracks.
-    let mut albums: Vec<Album> = Vec::new();
-    let mut album_index: HashMap<String, usize> = HashMap::new();
+    // Albums.
+    let mut album_tracks: HashMap<String, Vec<Track>> = HashMap::new();
     for track in &tracks {
-        let key = album_key(&track.album);
-        let index = *album_index.entry(key).or_insert_with(|| {
-            albums.push(track.album.clone());
-            albums.len() - 1
-        });
-        if let Some(album) = albums.get_mut(index) {
-            album.items.push(track.clone());
+        if let Some(key) = album_key(track) {
+            album_tracks.entry(key).or_default().push(track.clone());
         }
     }
-    for album in &mut albums {
-        album.items.sort_by(|a, b| {
-            a.disc_number
-                .cmp(&b.disc_number)
-                .then_with(|| a.track_number.cmp(&b.track_number))
-                .then_with(|| a.path.cmp(&b.path))
-        });
-    }
-    albums.sort_by(|a, b| by_name_then_id(&a.name, &a.id, &b.name, &b.id));
+    let mut albums: Vec<(String, Album)> = album_tracks
+        .into_iter()
+        .map(|(key, tracks)| {
+            let album = build_album(&key, tracks);
+            (key, album)
+        })
+        .collect();
+    albums.sort_by(|(_, a), (_, b)| {
+        by_text(&a.artist, &b.artist)
+            .then_with(|| by_text(&a.name, &b.name))
+            .then_with(|| a.id.cmp(&b.id))
+    });
 
-    // Artists, each with the albums they have a scanned track on.
-    let mut artists: Vec<Artist> = Vec::new();
-    let mut artist_albums: Vec<BTreeSet<String>> = Vec::new();
-    let mut artist_index: HashMap<String, usize> = HashMap::new();
+    // Artists: track artists, and album artists of the albums they are tagged on.
+    let mut artists: HashMap<String, ArtistEntry> = HashMap::new();
     for track in &tracks {
-        let album = album_key(&track.album);
-        for artist in &track.artists {
-            let index = *artist_index.entry(artist_key(artist)).or_insert_with(|| {
-                artists.push(artist.clone());
-                artist_albums.push(BTreeSet::new());
-                artists.len() - 1
-            });
-            if let Some(keys) = artist_albums.get_mut(index) {
-                keys.insert(album.clone());
+        let album = album_key(track);
+        if let Some(name) = &track.artist {
+            let entry = artists
+                .entry(artist_key(name))
+                .or_insert_with(|| ArtistEntry {
+                    name: name.clone(),
+                    ..ArtistEntry::default()
+                });
+            entry.track_count += 1;
+            match &album {
+                Some(key) => {
+                    entry.album_keys.insert(key.clone());
+                }
+                None => entry.loose_tracks.push(track.clone()),
             }
         }
+        if let (Some(name), Some(key)) = (&track.album_artist, &album) {
+            artists
+                .entry(artist_key(name))
+                .or_insert_with(|| ArtistEntry {
+                    name: name.clone(),
+                    ..ArtistEntry::default()
+                })
+                .album_keys
+                .insert(key.clone());
+        }
     }
-    for (artist, keys) in artists.iter_mut().zip(&artist_albums) {
-        artist.albums = albums
-            .iter()
-            .filter(|album| keys.contains(&album_key(album)))
-            .cloned()
-            .collect();
-    }
-    artists.sort_by(|a, b| by_name_then_id(&a.name, &a.id, &b.name, &b.id));
+    let mut artists: Vec<Artist> = artists
+        .into_iter()
+        .map(|(key, entry)| {
+            let artist_albums: Vec<Album> = albums
+                .iter()
+                .filter(|(album_key, _)| entry.album_keys.contains(album_key))
+                .map(|(_, album)| album.clone())
+                .collect();
+            Artist {
+                id: stable_id(&format!("artist:{key}")),
+                name: entry.name,
+                track_count: entry.track_count,
+                album_count: artist_albums.len(),
+                albums: artist_albums,
+                loose_tracks: entry.loose_tracks,
+            }
+        })
+        .collect();
+    artists.sort_by(|a, b| by_text(&a.name, &b.name).then_with(|| a.id.cmp(&b.id)));
 
-    Grouped {
+    Library {
         tracks,
-        albums,
+        albums: albums.into_iter().map(|(_, album)| album).collect(),
         artists,
+    }
+}
+
+/// The tracks, albums and artists matching a search text.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SearchResult {
+    pub tracks: Vec<Track>,
+    pub albums: Vec<Album>,
+    pub artists: Vec<Artist>,
+}
+
+fn matches(field: Option<&str>, needle: &str) -> bool {
+    field.is_some_and(|text| comparable(text).contains(needle))
+}
+
+impl Library {
+    /// Case-insensitive search: tracks by title, artist, album and album artist; albums by name
+    /// and artist; artists by name. The order of the library is kept.
+    pub fn search(&self, query: &str) -> SearchResult {
+        let needle = comparable(query);
+        if needle.is_empty() {
+            return SearchResult::default();
+        }
+        SearchResult {
+            tracks: self
+                .tracks
+                .iter()
+                .filter(|track| {
+                    matches(Some(&track.title), &needle)
+                        || matches(track.artist.as_deref(), &needle)
+                        || matches(track.album.as_deref(), &needle)
+                        || matches(track.album_artist.as_deref(), &needle)
+                })
+                .cloned()
+                .collect(),
+            albums: self
+                .albums
+                .iter()
+                .filter(|album| {
+                    matches(Some(&album.name), &needle) || matches(Some(&album.artist), &needle)
+                })
+                .cloned()
+                .collect(),
+            artists: self
+                .artists
+                .iter()
+                .filter(|artist| matches(Some(&artist.name), &needle))
+                .cloned()
+                .collect(),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::library::{FileInfo, track_from};
+    use std::path::Path;
 
-    fn artist(id: &str, name: &str) -> Artist {
-        Artist {
-            id: id.to_owned(),
-            name: name.to_owned(),
-            ..Artist::default()
+    struct Spec<'a> {
+        path: &'a str,
+        title: &'a str,
+        artist: Option<&'a str>,
+        album: Option<&'a str>,
+        album_artist: Option<&'a str>,
+        number: Option<u32>,
+        disc: Option<u32>,
+    }
+
+    fn spec(path: &str) -> Spec<'_> {
+        Spec {
+            path,
+            title: "",
+            artist: None,
+            album: None,
+            album_artist: None,
+            number: None,
+            disc: None,
         }
     }
 
-    fn track(path: &str, id: &str, number: i64, album: (&str, &str), artists: &[Artist]) -> Item {
-        Item {
-            artist: artists.first().map(|a| a.name.clone()).unwrap_or_default(),
-            path: path.to_owned(),
-            id: id.to_owned(),
-            name: id.to_owned(),
-            disc_number: 1,
-            track_number: number,
-            album: Album {
-                id: album.0.to_owned(),
-                name: album.1.to_owned(),
-                artists: artists.to_vec(),
-                ..Album::default()
-            },
-            artists: artists.to_vec(),
-            ..Item::default()
-        }
+    fn track(spec: Spec<'_>) -> Track {
+        let info = FileInfo {
+            title: Some(spec.title.to_owned()).filter(|title| !title.is_empty()),
+            artist: spec.artist.map(str::to_owned),
+            album: spec.album.map(str::to_owned),
+            album_artist: spec.album_artist.map(str::to_owned),
+            track_number: spec.number,
+            disc_number: spec.disc,
+            duration_ms: Some(1000),
+            year: Some(2001),
+            ..FileInfo::default()
+        };
+        track_from(Path::new(spec.path), 10, &info)
     }
 
-    fn sample() -> Vec<Item> {
-        let daft = artist("ar1", "Daft Punk");
-        let guest = artist("ar2", "Guest");
+    fn sample() -> Vec<Track> {
         vec![
-            track("/m/z.wav", "t3", 1, ("a2", "Alive"), &[daft.clone(), guest]),
-            track(
-                "/m/b.wav",
-                "t2",
-                3,
-                ("a1", "Discovery"),
-                std::slice::from_ref(&daft),
-            ),
-            track("/m/a.wav", "t1", 1, ("a1", "Discovery"), &[daft]),
+            track(Spec {
+                title: "Digital Love",
+                artist: Some("Daft Punk"),
+                album: Some("Discovery"),
+                number: Some(3),
+                ..spec("/m/dp/b.mp3")
+            }),
+            track(Spec {
+                title: "One More Time",
+                artist: Some("daft punk"),
+                album: Some("DISCOVERY"),
+                number: Some(1),
+                ..spec("/m/dp/z.mp3")
+            }),
+            track(Spec {
+                title: "Song A",
+                artist: Some("Artist A"),
+                album: Some("Hits"),
+                album_artist: Some("Various Artists"),
+                number: Some(1),
+                ..spec("/m/hits/1.mp3")
+            }),
+            track(Spec {
+                title: "Song B",
+                artist: Some("Artist B"),
+                album: Some("Hits"),
+                album_artist: Some("various artists"),
+                number: Some(2),
+                ..spec("/m/hits/2.mp3")
+            }),
+            track(Spec {
+                title: "Loose",
+                artist: Some("Artist A"),
+                ..spec("/m/loose.mp3")
+            }),
+            track(spec("/m/untagged.mp3")),
+            track(Spec {
+                title: "Demo 2",
+                album: Some("Demos"),
+                disc: Some(2),
+                number: Some(1),
+                ..spec("/m/demos/a.mp3")
+            }),
+            track(Spec {
+                title: "Demo 1",
+                album: Some("Demos"),
+                disc: Some(1),
+                number: Some(5),
+                ..spec("/m/demos/b.mp3")
+            }),
         ]
+    }
+
+    fn names<T>(items: &[T], name: impl Fn(&T) -> &str) -> Vec<&str> {
+        items.iter().map(name).collect()
     }
 
     #[test]
     fn tracks_are_ordered_by_path() {
-        let grouped = group(sample());
-        let paths: Vec<_> = grouped.tracks.iter().map(|t| t.path.as_str()).collect();
-        assert_eq!(paths, ["/m/a.wav", "/m/b.wav", "/m/z.wav"]);
+        let library = build(sample());
+        assert_eq!(
+            names(&library.tracks, |t| t.path.as_str()),
+            [
+                "/m/demos/a.mp3",
+                "/m/demos/b.mp3",
+                "/m/dp/b.mp3",
+                "/m/dp/z.mp3",
+                "/m/hits/1.mp3",
+                "/m/hits/2.mp3",
+                "/m/loose.mp3",
+                "/m/untagged.mp3"
+            ]
+        );
+        assert_eq!(library.tracks[7].title, "untagged");
     }
 
     #[test]
-    fn every_track_of_an_album_is_listed_once() {
-        let grouped = group(sample());
-        let names: Vec<_> = grouped.albums.iter().map(|a| a.name.as_str()).collect();
-        assert_eq!(names, ["Alive", "Discovery"]);
-        let discovery: Vec<_> = grouped.albums[1]
-            .items
-            .iter()
-            .map(|t| t.id.as_str())
-            .collect();
-        assert_eq!(discovery, ["t1", "t2"]);
-        assert_eq!(grouped.albums[1].artist, "Daft Punk");
-        assert_eq!(grouped.albums[0].items.len(), 1);
+    fn albums_are_identified_by_name_and_artist_ignoring_case() {
+        let library = build(sample());
+        assert_eq!(
+            names(&library.albums, |a| a.name.as_str()),
+            ["Discovery", "Demos", "Hits"]
+        );
+        let discovery = &library.albums[0];
+        assert_eq!(discovery.artist, "Daft Punk");
+        assert_eq!(discovery.track_count, 2);
+        assert_eq!(discovery.duration_ms, 2000);
+        assert_eq!(discovery.year, Some(2001));
+        assert_eq!(
+            names(&discovery.tracks, |t| t.title.as_str()),
+            ["One More Time", "Digital Love"]
+        );
+        assert_eq!(discovery.cover_url, discovery.tracks[0].cover_url);
+        assert_eq!(discovery.id, stable_id("album:discovery\u{1f}daft punk"));
     }
 
     #[test]
-    fn artists_list_the_albums_they_appear_on() {
-        let grouped = group(sample());
-        let names: Vec<_> = grouped.artists.iter().map(|a| a.name.as_str()).collect();
-        assert_eq!(names, ["Daft Punk", "Guest"]);
-        let daft: Vec<_> = grouped.artists[0]
-            .albums
-            .iter()
-            .map(|a| a.name.as_str())
-            .collect();
-        assert_eq!(daft, ["Alive", "Discovery"]);
-        let guest: Vec<_> = grouped.artists[1]
-            .albums
-            .iter()
-            .map(|a| a.name.as_str())
-            .collect();
-        assert_eq!(guest, ["Alive"]);
+    fn album_artists_follow_the_tags() {
+        let library = build(sample());
+        let hits = &library.albums[2];
+        assert_eq!(hits.artist, "Various Artists", "the album-artist tag");
+        assert_eq!(hits.track_count, 2, "both tracks despite different artists");
+        let demos = &library.albums[1];
+        assert_eq!(demos.artist, VARIOUS_ARTISTS, "no common artist");
+        assert_eq!(
+            names(&demos.tracks, |t| t.title.as_str()),
+            ["Demo 1", "Demo 2"],
+            "disc before track number"
+        );
     }
 
     #[test]
-    fn nesting_is_bounded() {
-        let grouped = group(sample());
-        for album in &grouped.albums {
-            for item in &album.items {
-                assert!(item.album.items.is_empty());
-                assert!(item.artists.iter().all(|a| a.albums.is_empty()));
-            }
-            assert!(album.artists.iter().all(|a| a.albums.is_empty()));
-        }
-        for track in &grouped.tracks {
-            assert!(track.album.items.is_empty());
-        }
+    fn album_artist_rule() {
+        let a = track(Spec {
+            artist: Some("A"),
+            album: Some("X"),
+            ..spec("/1.mp3")
+        });
+        let a_upper = track(Spec {
+            artist: Some("a"),
+            album: Some("X"),
+            ..spec("/2.mp3")
+        });
+        let b = track(Spec {
+            artist: Some("B"),
+            album: Some("X"),
+            ..spec("/3.mp3")
+        });
+        let tagged = track(Spec {
+            artist: Some("B"),
+            album: Some("X"),
+            album_artist: Some("Band"),
+            ..spec("/4.mp3")
+        });
+        let anonymous = track(Spec {
+            album: Some("X"),
+            ..spec("/5.mp3")
+        });
+        assert_eq!(album_artist(&[a.clone(), a_upper]), "A");
+        assert_eq!(album_artist(&[a.clone(), b.clone()]), VARIOUS_ARTISTS);
+        assert_eq!(album_artist(&[a.clone(), tagged]), "Band");
+        assert_eq!(album_artist(&[a, anonymous.clone()]), VARIOUS_ARTISTS);
+        assert_eq!(album_artist(&[anonymous]), VARIOUS_ARTISTS);
+    }
+
+    #[test]
+    fn tracks_without_an_album_tag_belong_to_no_album() {
+        let library = build(sample());
+        let in_albums: usize = library.albums.iter().map(|a| a.track_count).sum();
+        assert_eq!(in_albums, 6);
+        assert!(library.albums.iter().all(|album| {
+            album
+                .tracks
+                .iter()
+                .all(|t| t.path != "/m/loose.mp3" && t.path != "/m/untagged.mp3")
+        }));
+    }
+
+    #[test]
+    fn artists_list_their_albums_and_loose_tracks() {
+        let library = build(sample());
+        assert_eq!(
+            names(&library.artists, |a| a.name.as_str()),
+            ["Artist A", "Artist B", "Daft Punk", "Various Artists"]
+        );
+        let artist_a = &library.artists[0];
+        assert_eq!(artist_a.track_count, 2);
+        assert_eq!(artist_a.album_count, 1);
+        assert_eq!(names(&artist_a.albums, |a| a.name.as_str()), ["Hits"]);
+        assert_eq!(
+            names(&artist_a.loose_tracks, |t| t.title.as_str()),
+            ["Loose"]
+        );
+        let daft = &library.artists[2];
+        assert_eq!(daft.track_count, 2, "names compared without case");
+        assert_eq!(names(&daft.albums, |a| a.name.as_str()), ["Discovery"]);
+        assert!(daft.loose_tracks.is_empty());
+        let various = &library.artists[3];
+        assert_eq!(various.track_count, 0, "only an album artist");
+        assert_eq!(names(&various.albums, |a| a.name.as_str()), ["Hits"]);
+        assert_eq!(artist_a.id, stable_id("artist:artist a"));
     }
 
     #[test]
     fn grouping_does_not_depend_on_input_order() {
         let mut reversed = sample();
         reversed.reverse();
-        assert_eq!(group(sample()), group(reversed));
+        assert_eq!(build(sample()), build(reversed));
     }
 
     #[test]
-    fn missing_ids_fall_back_to_names() {
-        let nameless = artist("", "Solo");
-        let tracks = vec![
-            track(
-                "/a.wav",
-                "t1",
-                1,
-                ("", "Demo"),
-                std::slice::from_ref(&nameless),
-            ),
-            track("/b.wav", "t2", 2, ("", "Demo"), &[nameless]),
-        ];
-        let grouped = group(tracks);
-        assert_eq!(grouped.albums.len(), 1);
-        assert_eq!(grouped.albums[0].items.len(), 2);
-        assert_eq!(grouped.artists.len(), 1);
+    fn empty_input_gives_an_empty_library() {
+        assert_eq!(build(Vec::new()), Library::default());
     }
 
     #[test]
-    fn empty_input_gives_empty_groups() {
-        assert_eq!(group(Vec::new()), Grouped::default());
+    fn search_matches_titles_artists_and_albums_without_case() {
+        let library = build(sample());
+        let result = library.search("DAFT");
+        assert_eq!(result.tracks.len(), 2);
+        assert_eq!(names(&result.albums, |a| a.name.as_str()), ["Discovery"]);
+        assert_eq!(names(&result.artists, |a| a.name.as_str()), ["Daft Punk"]);
+
+        let result = library.search("disco");
+        assert_eq!(result.tracks.len(), 2, "by album");
+        assert_eq!(result.albums.len(), 1);
+        assert!(result.artists.is_empty());
+
+        let result = library.search("song  b");
+        assert_eq!(names(&result.tracks, |t| t.title.as_str()), ["Song B"]);
+
+        let result = library.search("various");
+        assert_eq!(result.tracks.len(), 2, "by album artist");
+        assert_eq!(result.albums.len(), 2, "Hits and Demos");
+        assert_eq!(result.artists.len(), 1);
+
+        assert_eq!(library.search("nothing like this"), SearchResult::default());
+        assert_eq!(library.search("   "), SearchResult::default());
     }
 }

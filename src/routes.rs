@@ -1,51 +1,82 @@
 //! HTTP routes.
 
+use std::io::ErrorKind;
 use std::path::PathBuf;
 
+use actix_files::NamedFile;
+use actix_web::http::header::{CacheControl, CacheDirective};
+use actix_web::mime::{self, Mime};
 use actix_web::{HttpRequest, HttpResponse, get, web};
-use futures_util::{StreamExt, TryStreamExt, stream};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::config::Config;
+use crate::covers::{self, CoverImage};
 use crate::error::AppError;
-use crate::grouping::{Grouped, group};
-use crate::library::{self, AudioFile};
-use crate::matching;
-use crate::models::{Item, Unmatched};
-use crate::spotify::{ObjectKind, SpotifyClient};
+use crate::grouping::{self, Library};
+use crate::library::{self, Expect, TAG_CACHE_CAPACITY, TagCache};
+use crate::models::{Album, Artist, Skipped, Track};
+use crate::online::{OnlineClient, Unavailable};
+use crate::text;
 
 /// Version reported by `/` and `/health`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-/// Number of Spotify lookups run at the same time during a scan.
-pub const LOOKUP_CONCURRENCY: usize = 4;
 /// Longest accepted search text, in characters.
 pub const MAX_QUERY_LEN: usize = 200;
-/// Longest accepted Spotify id, in characters (Spotify ids have 22).
-pub const MAX_ID_LEN: usize = 64;
+/// The RustMusic icon, answered by `/favicon.ico` (the same file is embedded in the Windows
+/// executable by `build.rs`).
+pub const FAVICON: &[u8] = include_bytes!("../assets/icon.ico");
 
-/// Reasons given for unmatched files.
-pub mod reasons {
-    pub const UNREADABLE: &str = "tags could not be read";
-    pub const NO_ARTIST: &str = "no artist tag";
-    pub const NO_MATCH: &str = "no matching Spotify track";
+/// Error messages of the file routes.
+pub mod messages {
+    pub const NO_COVER: &str = "no cover image";
+    pub const ONLINE_OFF: &str = "online extras are turned off";
+    pub const ONLINE_UNAVAILABLE: &str = "online lookup unavailable";
+    pub const NO_ARTIST: &str = "the file has no artist tag";
+    pub const NO_MATCH: &str = "no matching recording found";
+    pub const UNREADABLE: &str = "the file could not be read as audio";
 }
 
 /// State shared by every worker.
 pub struct AppState {
-    pub spotify: SpotifyClient,
     pub library_root: Option<PathBuf>,
+    /// Information read from the audio files.
+    pub tags: TagCache,
+    /// The online extras, `None` when they are turned off.
+    pub online: Option<OnlineClient>,
+}
+
+impl AppState {
+    /// Builds the state from the configuration. Nothing is sent over the network here.
+    pub fn new(config: &Config) -> Result<Self, reqwest::Error> {
+        let online = if config.online {
+            Some(OnlineClient::new(
+                config.musicbrainz_url.clone(),
+                config.coverart_url.clone(),
+            )?)
+        } else {
+            None
+        };
+        Ok(Self {
+            library_root: config.library_root.clone(),
+            tags: TagCache::new(TAG_CACHE_CAPACITY),
+            online,
+        })
+    }
 }
 
 /// Registers all routes.
 pub fn configure(cfg: &mut web::ServiceConfig) {
-    cfg.service(home).service(health).service(
-        web::scope("/spotify")
-            .service(tracks)
-            .service(albums)
-            .service(artists)
-            .service(search)
-            .service(get_object),
-    );
+    cfg.service(home)
+        .service(favicon)
+        .service(health)
+        .service(tracks)
+        .service(albums)
+        .service(artists)
+        .service(search)
+        .service(cover)
+        .service(stream)
+        .service(lookup);
 }
 
 #[derive(Debug, Deserialize)]
@@ -55,26 +86,77 @@ pub struct PathQuery {
 
 #[derive(Debug, Deserialize)]
 pub struct SearchQuery {
+    pub path: Option<String>,
     pub query: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct GetQuery {
-    pub endpoint: Option<String>,
-    pub id: Option<String>,
+// Answers are structs rather than `json!` maps so that their fields keep a fixed order.
+
+#[derive(Serialize)]
+struct Welcome {
+    message: String,
+    version: &'static str,
+}
+
+#[derive(Serialize)]
+struct Health {
+    status: &'static str,
+    version: &'static str,
+    /// Whether the online extras are turned on.
+    online: bool,
+}
+
+#[derive(Serialize)]
+struct TracksAnswer {
+    tracks: Vec<Track>,
+    skipped: Vec<Skipped>,
+}
+
+#[derive(Serialize)]
+struct AlbumsAnswer {
+    albums: Vec<Album>,
+    skipped: Vec<Skipped>,
+}
+
+#[derive(Serialize)]
+struct ArtistsAnswer {
+    artists: Vec<Artist>,
+    skipped: Vec<Skipped>,
+}
+
+#[derive(Serialize)]
+struct SearchAnswer {
+    tracks: Vec<Track>,
+    albums: Vec<Album>,
+    artists: Vec<Artist>,
 }
 
 #[get("/")]
 async fn home() -> HttpResponse {
-    HttpResponse::Ok().json(json!({
-        "message": format!("Welcome to RustMusic {VERSION}"),
-        "version": VERSION,
-    }))
+    HttpResponse::Ok().json(Welcome {
+        message: format!("Welcome to RustMusic {VERSION}"),
+        version: VERSION,
+    })
+}
+
+#[get("/favicon.ico")]
+async fn favicon() -> HttpResponse {
+    HttpResponse::Ok()
+        .content_type("image/x-icon")
+        .insert_header(CacheControl(vec![
+            CacheDirective::Public,
+            CacheDirective::MaxAge(86_400),
+        ]))
+        .body(FAVICON)
 }
 
 #[get("/health")]
-async fn health() -> HttpResponse {
-    HttpResponse::Ok().json(json!({ "status": "ok", "version": VERSION }))
+async fn health(state: web::Data<AppState>) -> HttpResponse {
+    HttpResponse::Ok().json(Health {
+        status: "ok",
+        version: VERSION,
+        online: state.online.is_some(),
+    })
 }
 
 #[get("/tracks")]
@@ -82,8 +164,11 @@ async fn tracks(
     state: web::Data<AppState>,
     query: web::Query<PathQuery>,
 ) -> Result<HttpResponse, AppError> {
-    let (grouped, unmatched) = scan_folder(&state, query.into_inner().path).await?;
-    Ok(HttpResponse::Ok().json(json!({ "tracks": grouped.tracks, "unmatched": unmatched })))
+    let (library, skipped) = load_library(&state, query.into_inner().path).await?;
+    Ok(HttpResponse::Ok().json(TracksAnswer {
+        tracks: library.tracks,
+        skipped,
+    }))
 }
 
 #[get("/albums")]
@@ -91,8 +176,11 @@ async fn albums(
     state: web::Data<AppState>,
     query: web::Query<PathQuery>,
 ) -> Result<HttpResponse, AppError> {
-    let (grouped, unmatched) = scan_folder(&state, query.into_inner().path).await?;
-    Ok(HttpResponse::Ok().json(json!({ "albums": grouped.albums, "unmatched": unmatched })))
+    let (library, skipped) = load_library(&state, query.into_inner().path).await?;
+    Ok(HttpResponse::Ok().json(AlbumsAnswer {
+        albums: library.albums,
+        skipped,
+    }))
 }
 
 #[get("/artists")]
@@ -100,8 +188,11 @@ async fn artists(
     state: web::Data<AppState>,
     query: web::Query<PathQuery>,
 ) -> Result<HttpResponse, AppError> {
-    let (grouped, unmatched) = scan_folder(&state, query.into_inner().path).await?;
-    Ok(HttpResponse::Ok().json(json!({ "artists": grouped.artists, "unmatched": unmatched })))
+    let (library, skipped) = load_library(&state, query.into_inner().path).await?;
+    Ok(HttpResponse::Ok().json(ArtistsAnswer {
+        artists: library.artists,
+        skipped,
+    }))
 }
 
 #[get("/search")]
@@ -109,26 +200,135 @@ async fn search(
     state: web::Data<AppState>,
     query: web::Query<SearchQuery>,
 ) -> Result<HttpResponse, AppError> {
+    let query = query.into_inner();
     let text = validate_search_query(query.query.as_deref())?;
-    let result = state.spotify.search_tracks(&text, 1).await?;
-    Ok(HttpResponse::Ok().json(json!({
-        "message": "Successfully retrieved Spotify data",
-        "result": result,
-    })))
+    let (library, _) = load_library(&state, query.path).await?;
+    let found = library.search(&text);
+    Ok(HttpResponse::Ok().json(SearchAnswer {
+        tracks: found.tracks,
+        albums: found.albums,
+        artists: found.artists,
+    }))
 }
 
-#[get("/get")]
-async fn get_object(
+/// Where the cover of a file comes from.
+enum LocalCover {
+    Embedded(CoverImage),
+    File(Box<NamedFile>, &'static str),
+    /// No local cover; the artist (album artist preferred) and album tags, if any.
+    Missing(Option<(String, String)>),
+}
+
+#[get("/cover")]
+async fn cover(
+    req: HttpRequest,
     state: web::Data<AppState>,
-    query: web::Query<GetQuery>,
+    query: web::Query<PathQuery>,
 ) -> Result<HttpResponse, AppError> {
-    let kind = validate_endpoint(query.endpoint.as_deref())?;
-    let id = validate_id(query.id.as_deref())?;
-    let result = state.spotify.get_object(kind, id).await?;
-    Ok(HttpResponse::Ok().json(json!({
-        "message": "Successfully retrieved Spotify data",
-        "result": result,
-    })))
+    let raw = query.into_inner().path.unwrap_or_default();
+    let shared = state.clone();
+    let local = blocking(move || {
+        let file = library::resolve(&raw, shared.library_root.as_deref(), Expect::AudioFile)?;
+        if let Some(image) = covers::embedded_cover(&file) {
+            return Ok(LocalCover::Embedded(image));
+        }
+        if let Some(image_path) = covers::folder_cover(&file) {
+            match NamedFile::open(&image_path) {
+                Ok(named) => {
+                    return Ok(LocalCover::File(
+                        Box::new(named),
+                        covers::image_content_type(&image_path),
+                    ));
+                }
+                Err(error) => log::warn!("cannot open {}: {error}", image_path.display()),
+            }
+        }
+        let tags = match shared.tags.read_path(&file) {
+            Ok((_, Ok(info))) => info
+                .album_artist
+                .clone()
+                .or_else(|| info.artist.clone())
+                .zip(info.album.clone()),
+            _ => None,
+        };
+        Ok(LocalCover::Missing(tags))
+    })
+    .await?;
+
+    let missing = match local {
+        LocalCover::Embedded(image) => return Ok(image_response(&image.content_type, image.bytes)),
+        LocalCover::File(named, content_type) => {
+            return Ok(file_response(*named, content_type, &req));
+        }
+        LocalCover::Missing(tags) => tags,
+    };
+    if let (Some(online), Some((artist, album))) = (state.online.as_ref(), missing)
+        && let Some(image) = online.cover(&artist, &album).await
+    {
+        return Ok(image_response(&image.content_type, image.bytes.clone()));
+    }
+    Err(AppError::not_found(messages::NO_COVER))
+}
+
+#[get("/stream")]
+async fn stream(
+    req: HttpRequest,
+    state: web::Data<AppState>,
+    query: web::Query<PathQuery>,
+) -> Result<HttpResponse, AppError> {
+    let raw = query.into_inner().path.unwrap_or_default();
+    let shared = state.clone();
+    let (named, content_type) = blocking(move || {
+        let file = library::resolve(&raw, shared.library_root.as_deref(), Expect::AudioFile)?;
+        let content_type = library::audio_content_type(&file).unwrap_or("application/octet-stream");
+        let named = NamedFile::open(&file).map_err(|error| {
+            if error.kind() == ErrorKind::NotFound {
+                AppError::not_found("file not found")
+            } else {
+                log::error!("cannot open {}: {error}", file.display());
+                AppError::Internal
+            }
+        })?;
+        Ok((named, content_type))
+    })
+    .await?;
+    Ok(file_response(named, content_type, &req))
+}
+
+#[get("/lookup")]
+async fn lookup(
+    state: web::Data<AppState>,
+    query: web::Query<PathQuery>,
+) -> Result<HttpResponse, AppError> {
+    let Some(online) = state.online.as_ref() else {
+        return Err(AppError::forbidden(messages::ONLINE_OFF));
+    };
+    let raw = query.into_inner().path.unwrap_or_default();
+    let shared = state.clone();
+    let track: Track = blocking(move || {
+        let file = library::resolve(&raw, shared.library_root.as_deref(), Expect::AudioFile)?;
+        match shared.tags.read_path(&file) {
+            Ok((size, Ok(info))) => Ok(library::track_from(&file, size, &info)),
+            Ok((_, Err(_))) => Err(AppError::bad_request(messages::UNREADABLE)),
+            Err(error) => {
+                log::error!("cannot read {}: {error}", file.display());
+                Err(AppError::Internal)
+            }
+        }
+    })
+    .await?;
+
+    let Some(artist) = track.artist.as_deref() else {
+        return Err(AppError::not_found(messages::NO_ARTIST));
+    };
+    match online
+        .lookup(artist, &track.title, track.album.as_deref())
+        .await
+    {
+        Ok(Some(details)) => Ok(HttpResponse::Ok().json(details)),
+        Ok(None) => Err(AppError::not_found(messages::NO_MATCH)),
+        Err(Unavailable) => Err(AppError::upstream(messages::ONLINE_UNAVAILABLE)),
+    }
 }
 
 /// Answer for unknown routes.
@@ -145,9 +345,10 @@ pub fn query_config() -> web::QueryConfig {
     })
 }
 
-/// Validates the `query` parameter of `/spotify/search`.
+/// Validates the `query` parameter of `/search`: spaces are collapsed, and the text must not
+/// be empty or longer than [`MAX_QUERY_LEN`] characters.
 pub fn validate_search_query(query: Option<&str>) -> Result<String, AppError> {
-    let text = matching::normalize(query.unwrap_or_default());
+    let text = text::normalize(query.unwrap_or_default());
     if text.is_empty() {
         return Err(AppError::bad_request("missing parameter: query"));
     }
@@ -159,103 +360,60 @@ pub fn validate_search_query(query: Option<&str>) -> Result<String, AppError> {
     Ok(text)
 }
 
-/// Validates the `endpoint` parameter of `/spotify/get`.
-pub fn validate_endpoint(endpoint: Option<&str>) -> Result<ObjectKind, AppError> {
-    match endpoint.map(str::trim) {
-        None | Some("") => Err(AppError::bad_request("missing parameter: endpoint")),
-        Some(value) => ObjectKind::parse(value).ok_or_else(|| {
-            AppError::bad_request("parameter endpoint must be tracks, albums or artists")
-        }),
-    }
-}
-
-/// Validates the `id` parameter of `/spotify/get`: letters and digits only.
-pub fn validate_id(id: Option<&str>) -> Result<&str, AppError> {
-    match id.map(str::trim) {
-        None | Some("") => Err(AppError::bad_request("missing parameter: id")),
-        Some(value)
-            if value.len() <= MAX_ID_LEN && value.chars().all(|c| c.is_ascii_alphanumeric()) =>
-        {
-            Ok(value)
-        }
-        Some(_) => Err(AppError::bad_request("parameter id is not a Spotify id")),
-    }
-}
-
-enum Lookup {
-    Matched(Box<Item>),
-    Unmatched(Unmatched),
-}
-
-/// Scans the requested folder, looks every file up on Spotify and groups the matches.
-async fn scan_folder(
-    state: &AppState,
-    path: Option<String>,
-) -> Result<(Grouped, Vec<Unmatched>), AppError> {
-    let raw = path.unwrap_or_default();
-    let root = state.library_root.clone();
-    let files = web::block(move || {
-        let folder = library::resolve_folder(&raw, root.as_deref())?;
-        library::scan(&folder)
-    })
-    .await
-    .map_err(|error| {
-        log::error!("scan task failed: {error}");
+/// Runs blocking filesystem work off the async threads.
+async fn blocking<T, F>(work: F) -> Result<T, AppError>
+where
+    F: FnOnce() -> Result<T, AppError> + Send + 'static,
+    T: Send + 'static,
+{
+    web::block(work).await.map_err(|error| {
+        log::error!("blocking task failed: {error}");
         AppError::Internal
-    })??;
-
-    let lookups: Vec<Lookup> = stream::iter(files)
-        .map(|file| lookup(&state.spotify, file))
-        .buffered(LOOKUP_CONCURRENCY)
-        .try_collect()
-        .await?;
-
-    let mut matched = Vec::new();
-    let mut unmatched = Vec::new();
-    for result in lookups {
-        match result {
-            Lookup::Matched(track) => matched.push(*track),
-            Lookup::Unmatched(file) => unmatched.push(file),
-        }
-    }
-    log::info!(
-        "scan finished: {} matched, {} unmatched",
-        matched.len(),
-        unmatched.len()
-    );
-    Ok((group(matched), unmatched))
+    })?
 }
 
-async fn lookup(spotify: &SpotifyClient, file: AudioFile) -> Result<Lookup, AppError> {
-    let path = file.display_path();
-    let title = file.title();
-    let artist = file.artist();
-    let unmatched = |artist: Option<String>, reason: &str| {
-        Lookup::Unmatched(Unmatched {
-            path: path.clone(),
-            artist,
-            title: title.clone(),
-            reason: reason.to_owned(),
-        })
-    };
+/// Scans the requested folder (through the tag cache) and groups the tracks.
+async fn load_library(
+    state: &web::Data<AppState>,
+    path: Option<String>,
+) -> Result<(Library, Vec<Skipped>), AppError> {
+    let raw = path.unwrap_or_default();
+    let shared = state.clone();
+    let (library, skipped) = blocking(move || {
+        let folder = library::resolve(&raw, shared.library_root.as_deref(), Expect::Folder)?;
+        let files = library::scan(&folder, &shared.tags)?;
+        // Not `tracks`: that name is the route's service in this module.
+        let (scanned, skipped) = library::tracks_and_skipped(files);
+        Ok((grouping::build(scanned), skipped))
+    })
+    .await?;
+    log::info!(
+        "scan finished: {} tracks, {} skipped",
+        library.tracks.len(),
+        skipped.len()
+    );
+    Ok((library, skipped))
+}
 
-    if file.tags.is_none() {
-        return Ok(unmatched(None, reasons::UNREADABLE));
-    }
-    let Some(artist) = artist else {
-        return Ok(unmatched(None, reasons::NO_ARTIST));
-    };
+fn parse_mime(content_type: &str) -> Mime {
+    content_type
+        .parse()
+        .unwrap_or(mime::APPLICATION_OCTET_STREAM)
+}
 
-    let candidates = spotify.match_candidates(&artist, &title).await?;
-    match matching::best_match(&artist, &title, &candidates) {
-        Some(track) => {
-            let mut track = track.clone();
-            track.artist = artist;
-            track.path.clone_from(&path);
-            Ok(Lookup::Matched(Box::new(track)))
-        }
-        None => Ok(unmatched(Some(artist), reasons::NO_MATCH)),
-    }
+/// An image held in memory.
+fn image_response(content_type: &str, bytes: Vec<u8>) -> HttpResponse {
+    HttpResponse::Ok()
+        .content_type(parse_mime(content_type))
+        .body(bytes)
+}
+
+/// A file from disk, with `Range` support (206 partial content) from `actix-files`.
+fn file_response(named: NamedFile, content_type: &str, req: &HttpRequest) -> HttpResponse {
+    named
+        .set_content_type(parse_mime(content_type))
+        .disable_content_disposition()
+        .into_response(req)
 }
 
 #[cfg(test)]
@@ -268,44 +426,27 @@ mod tests {
             validate_search_query(Some("  daft   punk ")).unwrap(),
             "daft punk"
         );
-        for bad in [None, Some(""), Some("   "), Some("\\\\")] {
+        for bad in [None, Some(""), Some("   ")] {
             assert_eq!(
                 validate_search_query(bad),
                 Err(AppError::bad_request("missing parameter: query"))
             );
         }
         let long = "a".repeat(MAX_QUERY_LEN + 1);
-        assert!(validate_search_query(Some(long.as_str())).is_err());
+        assert_eq!(
+            validate_search_query(Some(long.as_str())),
+            Err(AppError::bad_request(
+                "parameter query is longer than 200 characters"
+            ))
+        );
+        let longest = "é".repeat(MAX_QUERY_LEN);
+        assert!(validate_search_query(Some(longest.as_str())).is_ok());
     }
 
     #[test]
-    fn endpoint_must_be_a_known_kind() {
-        assert_eq!(validate_endpoint(Some("albums")), Ok(ObjectKind::Albums));
-        assert_eq!(
-            validate_endpoint(None),
-            Err(AppError::bad_request("missing parameter: endpoint"))
-        );
-        assert!(validate_endpoint(Some("me")).is_err());
-        assert!(validate_endpoint(Some("tracks/../me")).is_err());
-    }
-
-    #[test]
-    fn id_must_be_letters_and_digits() {
-        assert_eq!(
-            validate_id(Some("4uLU6hMCjMI75M1A2tKUQC")),
-            Ok("4uLU6hMCjMI75M1A2tKUQC")
-        );
-        assert_eq!(
-            validate_id(Some("")),
-            Err(AppError::bad_request("missing parameter: id"))
-        );
-        let long = "a".repeat(MAX_ID_LEN + 1);
-        for bad in ["a/b", "a b", "../x", "é", "a?b=c", long.as_str()] {
-            assert_eq!(
-                validate_id(Some(bad)),
-                Err(AppError::bad_request("parameter id is not a Spotify id")),
-                "{bad}"
-            );
-        }
+    fn content_types_fall_back_to_octet_stream() {
+        assert_eq!(parse_mime("audio/flac").essence_str(), "audio/flac");
+        assert_eq!(parse_mime("image/webp").essence_str(), "image/webp");
+        assert_eq!(parse_mime("not a type"), mime::APPLICATION_OCTET_STREAM);
     }
 }

@@ -4,8 +4,6 @@ use actix_web::http::StatusCode;
 use actix_web::{HttpResponse, ResponseError};
 use serde_json::json;
 
-use crate::spotify::SpotifyError;
-
 /// An error answered to the client with a status and a short English message.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AppError {
@@ -15,10 +13,10 @@ pub enum AppError {
     /// 403: the request is not allowed.
     #[error("{0}")]
     Forbidden(String),
-    /// 404: the folder or route does not exist.
+    /// 404: the folder, file, cover, match or route does not exist.
     #[error("{0}")]
     NotFound(String),
-    /// 502: Spotify could not be reached or answered with an error.
+    /// 502: an online service could not be reached or refused the request.
     #[error("{0}")]
     Upstream(String),
     /// 500: anything else. Details are logged, not sent.
@@ -38,11 +36,9 @@ impl AppError {
     pub fn not_found(message: impl Into<String>) -> Self {
         Self::NotFound(message.into())
     }
-}
 
-impl From<SpotifyError> for AppError {
-    fn from(error: SpotifyError) -> Self {
-        Self::Upstream(error.to_string())
+    pub fn upstream(message: impl Into<String>) -> Self {
+        Self::Upstream(message.into())
     }
 }
 
@@ -71,7 +67,7 @@ mod tests {
         assert_eq!(AppError::bad_request("x").status_code(), 400);
         assert_eq!(AppError::forbidden("x").status_code(), 403);
         assert_eq!(AppError::not_found("x").status_code(), 404);
-        assert_eq!(AppError::Upstream("x".into()).status_code(), 502);
+        assert_eq!(AppError::upstream("x").status_code(), 502);
         assert_eq!(AppError::Internal.status_code(), 500);
     }
 }
