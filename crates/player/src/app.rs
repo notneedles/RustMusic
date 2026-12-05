@@ -316,6 +316,8 @@ pub struct PlayerApp {
     pub(crate) playback: Playback,
     pub(crate) picker: Option<FolderPicker>,
     pub(crate) notices: Vec<Notice>,
+    /// Notices from the tick, shown on the next frame drawn.
+    pub(crate) pending_notices: Vec<String>,
     pub(crate) show_queue: bool,
     pub(crate) show_skipped: bool,
     pub(crate) icon: Option<TextureHandle>,
@@ -399,6 +401,7 @@ impl PlayerApp {
             playback,
             picker: None,
             notices: Vec::new(),
+            pending_notices: Vec::new(),
             show_queue: false,
             show_skipped: false,
             icon: load_icon(ctx),
@@ -486,11 +489,12 @@ impl PlayerApp {
         &self.search
     }
 
-    /// The notices on screen.
+    /// The notices on screen, then those waiting for the next frame drawn.
     pub fn notices(&self) -> Vec<String> {
         self.notices
             .iter()
             .map(|notice| notice.text.clone())
+            .chain(self.pending_notices.iter().cloned())
             .collect()
     }
 
@@ -929,8 +933,12 @@ impl PlayerApp {
 
     // ----- Frame -----
 
-    /// Everything that is not drawing: background results, playback, keyboard shortcuts.
-    fn before_frame(&mut self, ctx: &egui::Context) {
+    /// Everything that must go on while the window is not shown (minimised or hidden), when
+    /// eframe calls [`eframe::App::logic`] without drawing: the scan's results and the watcher's
+    /// requests, the system's media commands, playback (the next track when one ends), what the
+    /// system's media panel shows, and saving the queue. It reads no input and no input time
+    /// (while the window is hidden, both are those of the last frame shown).
+    pub fn tick(&mut self, ctx: &egui::Context) {
         self.handle_loader();
         if self
             .watcher
@@ -939,7 +947,6 @@ impl PlayerApp {
         {
             self.scan_requested();
         }
-        self.covers.poll(ctx);
         let commands = self
             .media
             .as_mut()
@@ -958,17 +965,35 @@ impl PlayerApp {
             }
         }
         self.playback.tick();
-        for notice in self.playback.take_notices() {
-            self.notify(notice);
+        // Shown (with the time they appear) on the next frame drawn.
+        self.pending_notices.extend(self.playback.take_notices());
+        if self.playback.is_playing() {
+            ctx.request_repaint_after(PLAYING_REPAINT);
+        }
+        self.publish_and_save();
+    }
+
+    /// Tells the system what plays and saves the queue when needed (both only act on changes,
+    /// or every few seconds for the queue while music plays).
+    fn publish_and_save(&mut self) {
+        if let Some(media) = &mut self.media {
+            let now = NowPlaying::of(&self.playback);
+            media.publish(now.as_ref());
+        }
+        self.save_queue(false);
+    }
+
+    /// The drawing part's work before drawing: covers, notices, keyboard shortcuts.
+    fn before_frame(&mut self, ctx: &egui::Context) {
+        self.covers.poll(ctx);
+        for text in std::mem::take(&mut self.pending_notices) {
+            self.notify(text);
         }
         let now = ctx.input(|i| i.time);
         self.notices
             .retain(|notice| now - notice.since < NOTICE_SECONDS);
         if !self.notices.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(500));
-        }
-        if self.playback.is_playing() {
-            ctx.request_repaint_after(PLAYING_REPAINT);
         }
 
         self.enter_pressed = false;
@@ -1002,8 +1027,9 @@ impl PlayerApp {
         self.enter_pressed = enter;
     }
 
-    /// Plays the selected track when Enter was pressed; tells the system what plays and saves
-    /// the queue when needed.
+    /// Plays the selected track when Enter was pressed; passes on what the clicks of this frame
+    /// changed (to the system's media panel and the saved queue) without waiting for the next
+    /// tick.
     fn after_frame(&mut self) {
         if self.enter_pressed
             && let Some((list, index)) = self.selection.clone()
@@ -1011,15 +1037,20 @@ impl PlayerApp {
             self.play_from(&list, index);
         }
         self.enter_pressed = false;
-        if let Some(media) = &mut self.media {
-            let now = NowPlaying::of(&self.playback);
-            media.publish(now.as_ref());
-        }
-        self.save_queue(false);
+        self.publish_and_save();
     }
 
-    /// Draws one frame of the application into `ui` (the whole window).
+    /// Runs [`Self::tick`] and draws one frame of the application into `ui` (the whole window).
+    /// For callers that drive the application themselves (the self-test); eframe calls the two
+    /// parts separately (see the `eframe::App` implementation).
     pub fn draw(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.tick(&ctx);
+        self.paint(ui);
+    }
+
+    /// Draws one frame of the application into `ui` (the whole window), without the tick.
+    fn paint(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.before_frame(&ctx);
 
@@ -1065,8 +1096,15 @@ impl PlayerApp {
 }
 
 impl eframe::App for PlayerApp {
+    /// Called before every [`Self::ui`], and alone while the window is minimised or hidden
+    /// (when something asked for a repaint: the end of a track, a media key, a scan, or the
+    /// timer while music plays).
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.tick(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.draw(ui);
+        self.paint(ui);
     }
 
     fn on_exit(&mut self) {
