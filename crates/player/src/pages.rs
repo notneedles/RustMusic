@@ -2084,6 +2084,8 @@ impl PlayerApp {
         let mut check_update = false;
         let mut restart = false;
         let mut open_releases = false;
+        let mut discord = self.settings.discord_presence;
+        let discord_status = self.discord_status();
         let reach = self.page_reach();
         let scrolled = widgets::edge_scroll(ui, reach.0, reach.1, |ui, margin| {
             if reach.2 {
@@ -2232,6 +2234,32 @@ impl PlayerApp {
                             }
                         });
                     });
+                settings_group(ui, &palette, "Discord", |ui| {
+                    widgets::switch(ui, &mut discord, "Show what I'm listening to on Discord");
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "While Discord runs on this computer, your Discord profile shows \
+                                 the track, the artist, the cover and how far it has played, to \
+                                 the people who can see your activity. Covers come from the Cover \
+                                 Art Archive when the album is found there; otherwise the \
+                                 RustMusic logo is shown.",
+                            )
+                            .size(13.0)
+                            .color(palette.weak_text),
+                        )
+                        .wrap(),
+                    );
+                    group_hairline(ui, &palette);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(discord_status.text())
+                                .font(font(Weight::Medium, 14.5))
+                                .color(palette.text),
+                        )
+                        .wrap(),
+                    );
+                });
                     settings_group(ui, &palette, "Appearance", |ui| {
                         ui.horizontal(|ui| {
                             ui.label("Theme");
@@ -2305,6 +2333,9 @@ impl PlayerApp {
         }
         if open_releases {
             ui.ctx().open_url(egui::OpenUrl::new_tab(RELEASES_PAGE));
+        }
+        if discord != self.settings.discord_presence {
+            self.set_discord_presence(discord);
         }
     }
 

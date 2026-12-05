@@ -89,6 +89,7 @@ fn harness_with(
                 media: None,
                 scan_timing: ScanTiming::default(),
                 updates_allowed: false,
+                discord_allowed: false,
             };
             configure(&mut options);
             PlayerApp::new(&cc.egui_ctx, options)
@@ -1691,4 +1692,39 @@ fn the_scroll_bars_of_the_lists_sit_at_the_page_edge() {
         harness.run_ok();
         assert_scroll_reaches_the_edge(&harness, "Clocking In", &format!("tracks {size:?}"));
     }
+}
+
+#[test]
+fn the_discord_section_shows_the_switch_and_where_the_connection_is() {
+    use rustmusic_player::discord::PresenceStatus;
+    let (fixture, mut harness, _log) = loaded();
+    open_page(&mut harness, "Settings");
+    let switch = "Show what I'm listening to on Discord";
+    harness
+        .get_by_role_and_label(Role::CheckBox, switch)
+        .scroll_to_me();
+    harness.run_ok();
+    harness.get_by_label("Discord");
+    harness.get_by_label_contains("your Discord profile shows the track");
+    // The tests never connect: Discord counts as not running.
+    harness.get_by_label("Discord is not running on this computer.");
+    harness
+        .state_mut()
+        .show_discord_status(Some(PresenceStatus::Connected));
+    harness.run_ok();
+    harness.get_by_label("Connected to Discord.");
+    harness.state_mut().show_discord_status(None);
+    harness.run_ok();
+
+    // On by default; switching it off is remembered and says so.
+    assert!(harness.state().settings().discord_presence);
+    assert_eq!(cursor_over(&mut harness, Role::CheckBox, switch), HAND);
+    harness
+        .get_by_role_and_label(Role::CheckBox, switch)
+        .click();
+    harness.run_ok();
+    assert!(!harness.state().settings().discord_presence);
+    harness.get_by_label("Off.");
+    let (saved, _) = Settings::load(fixture.paths.settings_file.as_ref().unwrap());
+    assert!(!saved.discord_presence, "remembered");
 }

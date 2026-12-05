@@ -20,6 +20,7 @@ pub mod audio;
 pub mod bar;
 pub mod cover_store;
 pub mod covers;
+pub mod discord;
 pub mod fixture;
 pub mod folder_picker;
 pub mod formats;

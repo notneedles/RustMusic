@@ -60,13 +60,13 @@ enum Slot {
 }
 
 /// A stack of requests shared by worker threads; the newest request is served first.
-struct Jobs {
-    pending: Mutex<Vec<CoverRequest>>,
+struct Jobs<T> {
+    pending: Mutex<Vec<T>>,
     wake: Condvar,
     closed: AtomicBool,
 }
 
-impl Jobs {
+impl<T> Jobs<T> {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             pending: Mutex::new(Vec::new()),
@@ -75,7 +75,7 @@ impl Jobs {
         })
     }
 
-    fn push(&self, request: CoverRequest) {
+    fn push(&self, request: T) {
         self.pending
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -84,7 +84,7 @@ impl Jobs {
     }
 
     /// The newest request, waiting for one; `None` once closed.
-    fn pop(&self) -> Option<CoverRequest> {
+    fn pop(&self) -> Option<T> {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
             if self.closed.load(Ordering::Relaxed) {
@@ -108,13 +108,31 @@ impl Jobs {
 
 type Found = (String, Option<Decoded>);
 
+/// The answer about a cover's web address: the key, and the address (`Ok(None)`: the album has
+/// none) or `Err` when the services could not be asked.
+pub type AddressFound = (String, Result<Option<String>, ()>);
+
+/// A job of the online thread.
+enum OnlineJob {
+    /// Find and download a cover.
+    Picture(CoverRequest),
+    /// Find the web address of an album's cover, without downloading it.
+    Address {
+        key: String,
+        artist: String,
+        album: String,
+    },
+}
+
 /// The cover cache of the window.
 pub struct CoverCache {
     slots: HashMap<String, Slot>,
     clock: u64,
-    local: Arc<Jobs>,
-    online_jobs: Arc<Jobs>,
+    local: Arc<Jobs<CoverRequest>>,
+    online_jobs: Arc<Jobs<OnlineJob>>,
     results: Receiver<Found>,
+    /// The answers about covers' web addresses (for Discord).
+    addresses: Receiver<AddressFound>,
     online: Arc<AtomicBool>,
 }
 
@@ -123,6 +141,7 @@ impl CoverCache {
     /// `store` keeps the covers found online on disk (`None`: nothing is written).
     pub fn new(online: bool, repaint: Repaint, store: Option<CoverStore>) -> Self {
         let (sender, results) = mpsc::channel();
+        let (address_sender, addresses) = mpsc::channel();
         let local = Jobs::new();
         let online_jobs = Jobs::new();
         let online_flag = Arc::new(AtomicBool::new(online));
@@ -146,6 +165,7 @@ impl CoverCache {
             online: Arc::clone(&online_flag),
             store,
             sender,
+            address_sender,
             repaint,
         };
         let spawned = std::thread::Builder::new()
@@ -160,6 +180,7 @@ impl CoverCache {
             local,
             online_jobs,
             results,
+            addresses,
             online: online_flag,
         }
     }
@@ -242,6 +263,23 @@ impl CoverCache {
         }
     }
 
+    /// Asks for the web address of the cover of `album` by `artist` (for Discord), through the
+    /// same online thread, queue and pace as the covers; the answer comes back through
+    /// [`Self::take_addresses`] under `key`.
+    pub fn find_address(&self, key: &str, artist: &str, album: &str) {
+        self.online_jobs.push(OnlineJob::Address {
+            key: key.to_owned(),
+            artist: artist.to_owned(),
+            album: album.to_owned(),
+        });
+    }
+
+    /// The answers about covers' web addresses that have arrived. It reads no texture, so it
+    /// may be called while the window is hidden.
+    pub fn take_addresses(&self) -> Vec<AddressFound> {
+        self.addresses.try_iter().collect()
+    }
+
     /// Number of covers being looked for.
     pub fn pending(&self) -> usize {
         self.slots
@@ -267,8 +305,8 @@ impl Drop for CoverCache {
 }
 
 struct LocalWorker {
-    jobs: Arc<Jobs>,
-    online_jobs: Arc<Jobs>,
+    jobs: Arc<Jobs<CoverRequest>>,
+    online_jobs: Arc<Jobs<OnlineJob>>,
     online: Arc<AtomicBool>,
     sender: Sender<Found>,
     repaint: Repaint,
@@ -283,7 +321,7 @@ impl LocalWorker {
                 && request.artist.is_some()
                 && request.album.is_some()
             {
-                self.online_jobs.push(request);
+                self.online_jobs.push(OnlineJob::Picture(request));
             } else {
                 self.answer(request.key, None);
             }
@@ -298,17 +336,39 @@ impl LocalWorker {
 }
 
 struct OnlineWorker {
-    jobs: Arc<Jobs>,
+    jobs: Arc<Jobs<OnlineJob>>,
     online: Arc<AtomicBool>,
     store: Option<CoverStore>,
     sender: Sender<Found>,
+    address_sender: Sender<AddressFound>,
     repaint: Repaint,
 }
 
 impl OnlineWorker {
     fn run(self) {
         let mut connection: Option<(tokio::runtime::Runtime, OnlineClient)> = None;
-        while let Some(request) = self.jobs.pop() {
+        while let Some(job) = self.jobs.pop() {
+            let request = match job {
+                OnlineJob::Picture(request) => request,
+                OnlineJob::Address { key, artist, album } => {
+                    let answer = if self.online.load(Ordering::Relaxed) {
+                        if connection.is_none() {
+                            connection = connect();
+                        }
+                        match &connection {
+                            Some((runtime, client)) => runtime
+                                .block_on(client.try_cover_url(&artist, &album))
+                                .map_err(|_| ()),
+                            None => Err(()),
+                        }
+                    } else {
+                        Err(())
+                    };
+                    let _ = self.address_sender.send((key, answer));
+                    (self.repaint)();
+                    continue;
+                }
+            };
             let mut image = None;
             if self.online.load(Ordering::Relaxed)
                 && let (Some(artist), Some(album)) = (&request.artist, &request.album)

@@ -22,6 +22,7 @@ use eframe::egui::{self, Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use rustmusic_player::app::{AppOptions, Page, PlayerApp};
+use rustmusic_player::discord::PresenceStatus;
 use rustmusic_player::fixture;
 use rustmusic_player::settings::{AppPaths, Settings, Theme};
 use rustmusic_player::testing::FakeOutput;
@@ -94,6 +95,7 @@ fn make_harness_at(
                     media: None,
                     scan_timing: rustmusic_player::watcher::ScanTiming::default(),
                     updates_allowed: false,
+                    discord_allowed: false,
                 },
             )
         })
@@ -282,6 +284,22 @@ fn screenshots() {
     click(&mut harness, "Later");
     settle(&mut harness, |app| !app.update_notice_visible());
 
+    // The Discord section, connected and with Discord not running (the screenshots never
+    // connect to Discord: the status is shown as given).
+    click(&mut harness, "Settings");
+    settle(&mut harness, |app| app.page() == &Page::Settings);
+    harness
+        .state_mut()
+        .show_discord_status(Some(PresenceStatus::Connected));
+    show_discord_section(&mut harness);
+    save(&mut harness, "19-settings-discord-connected");
+    harness
+        .state_mut()
+        .show_discord_status(Some(PresenceStatus::NotRunning));
+    show_discord_section(&mut harness);
+    save(&mut harness, "19b-settings-discord-not-running");
+    harness.state_mut().show_discord_status(None);
+
     // The smallest window, with the queue closed and open.
     resize(&mut harness, SMALL);
     click(&mut harness, "Home");
@@ -376,6 +394,11 @@ fn screenshots() {
     settle(&mut harness, |app| app.page() == &Page::Settings);
     show_updates_section(&mut harness);
     save(&mut harness, "17-settings-update-installed-light");
+    harness
+        .state_mut()
+        .show_discord_status(Some(PresenceStatus::Connected));
+    show_discord_section(&mut harness);
+    save(&mut harness, "19c-settings-discord-light");
     drop(harness);
 
     // A long album, whose page scrolls: unscrolled and scrolled, with a selected row and the
@@ -527,6 +550,15 @@ fn installed() -> UpdateEvent {
 fn show_updates_section(harness: &mut Harness<'_, PlayerApp>) {
     harness
         .get_by_role_and_label(Role::CheckBox, "Update automatically")
+        .scroll_to_me();
+    harness.run_ok();
+    settle(harness, |app| app.page() == &Page::Settings);
+}
+
+/// Scrolls the settings so that the Discord section is in the middle of the window.
+fn show_discord_section(harness: &mut Harness<'_, PlayerApp>) {
+    harness
+        .get_by_role_and_label(Role::CheckBox, "Show what I'm listening to on Discord")
         .scroll_to_me();
     harness.run_ok();
     settle(harness, |app| app.page() == &Page::Settings);

@@ -60,6 +60,7 @@ fn hidden_app() -> Hidden {
             media: Some(Box::new(controls)),
             scan_timing: ScanTiming::default(),
             updates_allowed: false,
+            discord_allowed: false,
         },
     );
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -243,4 +244,45 @@ fn an_update_result_is_taken_in_while_the_window_is_hidden() {
     // The notice waits for the window to be shown.
     assert!(hidden.app.update_notice_visible());
     assert!(!hidden.app.restart_requested());
+}
+
+#[test]
+fn discord_hears_of_a_track_change_while_the_window_is_hidden() {
+    use rustmusic_player::discord::LOGO_URL;
+    let mut hidden = hidden_app();
+    let title = |hidden: &Hidden| {
+        hidden
+            .app
+            .discord_activity()
+            .map(|activity| activity.title.clone())
+    };
+    assert_eq!(title(&hidden), None, "nothing plays");
+    hidden.play_northern_lights();
+    hidden.logic_pass();
+    assert_eq!(title(&hidden).as_deref(), Some("Polar Night"));
+    let activity = hidden.app.discord_activity().unwrap();
+    assert_eq!(activity.artist.as_deref(), Some("Aurora Fields"));
+    // Covers are not looked up online here: the logo is shown.
+    assert_eq!(activity.image, LOGO_URL);
+    assert!(activity.start.is_some());
+
+    // The track ends while the window is hidden: the next one is shown.
+    hidden
+        .output
+        .lock()
+        .unwrap()
+        .events
+        .push(OutputEvent::Finished);
+    hidden.logic_pass();
+    assert_eq!(title(&hidden).as_deref(), Some("Glass Harbour"));
+
+    // Paused from the media keys: cleared.
+    hidden
+        .media
+        .lock()
+        .unwrap()
+        .pending
+        .push(MediaCommand::Pause);
+    hidden.logic_pass();
+    assert_eq!(title(&hidden), None);
 }

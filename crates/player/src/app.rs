@@ -15,6 +15,8 @@ use rustmusic_core::models::{Album, Artist, Track};
 use crate::audio::Repaint;
 use crate::cover_store::CoverStore;
 use crate::covers::CoverCache;
+use crate::discord::covers::{self as discord_covers, CoverAddresses, Known};
+use crate::discord::{Activity, LOGO_URL, Presence, PresenceStatus};
 use crate::folder_picker::{FolderPicker, PickerOutcome};
 use crate::loader::{LoadedLibrary, Loader, LoaderEvent};
 use crate::media::{self, MediaCommand, NowPlaying, SystemMediaControls};
@@ -54,6 +56,9 @@ pub struct AppOptions {
     /// Whether new versions may be looked for and installed (the real program only; never the
     /// tests, the self-test or the screenshots, whatever the settings say).
     pub updates_allowed: bool,
+    /// Whether the Discord program may be told what is playing (the real program only; never
+    /// the tests, the self-test or the screenshots, whatever the settings say).
+    pub discord_allowed: bool,
 }
 
 impl AppOptions {
@@ -69,6 +74,7 @@ impl AppOptions {
             media: None,
             scan_timing: ScanTiming::default(),
             updates_allowed: true,
+            discord_allowed: true,
         }
     }
 }
@@ -344,6 +350,14 @@ pub struct PlayerApp {
     pub(crate) page_area: Option<egui::Rect>,
     pub(crate) page_margin: f32,
     pub(crate) page_scroll_rect: Option<egui::Rect>,
+    /// The connection to Discord, when this run may use it.
+    pub(crate) discord: Option<Presence>,
+    /// The web addresses of the albums' covers for Discord.
+    pub(crate) discord_covers: CoverAddresses,
+    /// What Discord was last asked to show (`None` before anything was asked).
+    pub(crate) discord_asked: Option<Option<Activity>>,
+    /// A status shown instead of the connection's (tests and screenshots).
+    pub(crate) discord_status_shown: Option<PresenceStatus>,
     /// Looking for new versions and installing them.
     pub(crate) updates: Updates,
 }
@@ -378,6 +392,22 @@ impl PlayerApp {
             .and_then(std::path::Path::parent)
             .filter(|_| options.online_allowed)
             .map(|folder| CoverStore::new(folder.join("covers")));
+        // Discord: the connection (the real program only) and the covers' web addresses found
+        // before (kept only when covers may be looked up online).
+        let discord = options.discord_allowed.then(|| {
+            let ctx = ctx.clone();
+            Presence::start(
+                settings.discord_presence,
+                Arc::new(move || ctx.request_repaint()),
+            )
+        });
+        let discord_covers = CoverAddresses::load(
+            options
+                .paths
+                .cache_folder()
+                .filter(|_| options.online_allowed)
+                .map(|folder| folder.join(discord_covers::FILE)),
+        );
         let saved_queue = options
             .paths
             .queue_file
@@ -429,6 +459,10 @@ impl PlayerApp {
             page_area: None,
             page_margin: 0.0,
             page_scroll_rect: None,
+            discord,
+            discord_covers,
+            discord_asked: None,
+            discord_status_shown: None,
             updates: Updates::new(options.updates_allowed, Instant::now()),
         };
         if let Some(warning) = warning {
@@ -696,6 +730,42 @@ impl PlayerApp {
                 self.watcher = None;
             }
         }
+    }
+
+    /// Turns Discord Rich Presence on or off; off clears what Discord shows at once.
+    pub fn set_discord_presence(&mut self, on: bool) {
+        if self.settings.discord_presence != on {
+            self.settings.discord_presence = on;
+            self.save_settings();
+            if let Some(discord) = &self.discord {
+                discord.set_enabled(on);
+            }
+            self.discord_asked = None;
+        }
+    }
+
+    /// Where the connection to Discord is, for the settings.
+    pub fn discord_status(&self) -> PresenceStatus {
+        if let Some(shown) = self.discord_status_shown {
+            return shown;
+        }
+        if !self.settings.discord_presence {
+            return PresenceStatus::Off;
+        }
+        self.discord
+            .as_ref()
+            .map_or(PresenceStatus::NotRunning, Presence::status)
+    }
+
+    /// Shows `status` in the settings instead of the connection's (tests and screenshots,
+    /// which never connect to Discord).
+    pub fn show_discord_status(&mut self, status: Option<PresenceStatus>) {
+        self.discord_status_shown = status;
+    }
+
+    /// What Discord was last asked to show (also in tests, where nothing is sent).
+    pub fn discord_activity(&self) -> Option<&Activity> {
+        self.discord_asked.as_ref().and_then(Option::as_ref)
     }
 
     /// Turns automatic updates on or off.
@@ -1076,6 +1146,7 @@ impl PlayerApp {
         self.playback.tick();
         // Shown (with the time they appear) on the next frame drawn.
         self.pending_notices.extend(self.playback.take_notices());
+        self.update_discord();
         let repaint = self.repaint();
         if let Some(wait) = self
             .updates
@@ -1087,6 +1158,78 @@ impl PlayerApp {
             ctx.request_repaint_after(PLAYING_REPAINT);
         }
         self.publish_and_save();
+    }
+
+    /// Tells Discord what plays, when it changed (a new track, a pause, a seek, the cover's
+    /// address arriving): the Discord thread paces and sends it.
+    fn update_discord(&mut self) {
+        let now = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        for (key, answer) in self.covers.take_addresses() {
+            self.discord_covers.record(&key, answer, now);
+        }
+        let wanted = if self.settings.discord_presence {
+            self.discord_activity_now(now)
+        } else {
+            None
+        };
+        let changed = match &self.discord_asked {
+            None => true,
+            Some(Some(asked)) => wanted.as_ref().is_none_or(|wanted| !wanted.same_as(asked)),
+            Some(None) => wanted.is_some(),
+        };
+        if changed {
+            if let Some(discord) = &self.discord {
+                discord.want(wanted.clone());
+            }
+            self.discord_asked = Some(wanted);
+        }
+    }
+
+    /// The activity for the track playing now (`None` when nothing plays), at `now` (Unix time
+    /// in seconds). The cover's address is asked for once per album when covers may be looked
+    /// up online; until it is known, the logo is shown.
+    fn discord_activity_now(&mut self, now: u64) -> Option<Activity> {
+        if !self.playback.is_playing() {
+            return None;
+        }
+        let track = self.playback.current()?.clone();
+        let position = self.playback.position().as_secs_f64();
+        let now_exact = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(now as f64, |since| since.as_secs_f64());
+        let start = (now_exact - position).round() as i64;
+        let end = self
+            .playback
+            .duration()
+            .filter(|duration| !duration.is_zero())
+            .map(|duration| start + duration.as_secs_f64().round() as i64);
+        let artist = track.artist.clone().or_else(|| track.album_artist.clone());
+        let mut image = LOGO_URL.to_owned();
+        let album_artist = track.album_artist.as_deref().or(track.artist.as_deref());
+        if let (Some(album_artist), Some(album)) = (album_artist, track.album.as_deref()) {
+            let key = discord_covers::key(album_artist, album);
+            match self.discord_covers.get(&key, now) {
+                Known::Address(address) => image = address,
+                Known::None => {}
+                Known::Unknown => {
+                    if self.settings.online
+                        && self.online_allowed
+                        && self.discord_covers.should_ask(&key, Instant::now())
+                    {
+                        self.covers.find_address(&key, album_artist, album);
+                    }
+                }
+            }
+        }
+        Some(Activity {
+            title: track.title,
+            artist,
+            start: Some(start),
+            end,
+            image,
+        })
     }
 
     /// Tells the system what plays and saves the queue when needed (both only act on changes,
@@ -1212,6 +1355,10 @@ impl PlayerApp {
         }
         self.watcher = None;
         self.save_settings();
+        // Discord: the activity is cleared and the connection closed (a moment at most).
+        if let Some(discord) = &mut self.discord {
+            discord.shutdown();
+        }
     }
 }
 

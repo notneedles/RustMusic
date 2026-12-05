@@ -73,6 +73,7 @@ fn self_test() -> Result<String, String> {
                     media: media.map(|media| Box::new(media) as Box<dyn SystemMediaControls>),
                     scan_timing: ScanTiming::default(),
                     updates_allowed: false,
+                    discord_allowed: false,
                 },
             );
             Ok(Box::new(SelfTest {
@@ -96,6 +97,11 @@ fn self_test() -> Result<String, String> {
     }
     // Whether this build can install new versions; nothing is looked for online here.
     println!("rustmusic self-test: {}", crate::update::self_test_line());
+    // Discord Rich Presence is built in; the self-test never connects to Discord.
+    println!(
+        "rustmusic self-test: Discord Rich Presence is built in (not exercised: the self-test never \
+         connects to Discord)"
+    );
     let result = outcome
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

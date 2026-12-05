@@ -50,6 +50,8 @@ pub struct Settings {
     pub auto_scan: bool,
     /// Whether a new version is looked for (and installed) a few seconds after each start.
     pub auto_update: bool,
+    /// Whether the Discord program on this computer is told what is playing (Rich Presence).
+    pub discord_presence: bool,
 }
 
 impl Default for Settings {
@@ -64,6 +66,7 @@ impl Default for Settings {
             repeat: RepeatMode::Off,
             auto_scan: true,
             auto_update: true,
+            discord_presence: true,
         }
     }
 }
@@ -212,6 +215,7 @@ mod tests {
             repeat: RepeatMode::One,
             auto_scan: false,
             auto_update: false,
+            discord_presence: false,
         };
         settings.save(&path).unwrap();
         let (read, warning) = Settings::load(&path);
@@ -224,6 +228,7 @@ mod tests {
         assert!(text.contains("\"repeat\": \"one\""), "{text}");
         assert!(text.contains("\"auto_scan\": false"), "{text}");
         assert!(text.contains("\"auto_update\": false"), "{text}");
+        assert!(text.contains("\"discord_presence\": false"), "{text}");
     }
 
     #[test]
@@ -284,6 +289,24 @@ mod tests {
         assert!(settings.auto_update);
         assert!(!settings.auto_scan);
         assert!(Settings::default().auto_update, "on by default");
+    }
+
+    #[test]
+    fn a_settings_file_of_an_older_version_turns_discord_presence_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        // The settings file of 5.3.2, without `discord_presence`.
+        std::fs::write(
+            &path,
+            r#"{"online": true, "theme": "dark", "volume": 0.5, "auto_scan": true,
+                "auto_update": false}"#,
+        )
+        .unwrap();
+        let (settings, warning) = Settings::load(&path);
+        assert_eq!(warning, None);
+        assert!(settings.discord_presence);
+        assert!(!settings.auto_update);
+        assert!(Settings::default().discord_presence, "on by default");
     }
 
     #[test]

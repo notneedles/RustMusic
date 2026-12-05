@@ -65,7 +65,12 @@ unicode-bidi.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle.workspace = true
-windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
+# The named pipe to Discord is read with PeekNamedPipe, so a read never blocks.
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Pipes",
+] }
 # The release archive of Windows is a zip file.
 zip.workspace = true
 
@@ -97,3 +102,13 @@ expect_used = "deny"
 indexing_slicing = "deny"
 panic = "deny"
 unwrap_used = "deny"
+
+# The fake Discord of the tests listens on a named pipe of its own on Windows.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+] }
