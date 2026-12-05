@@ -20,28 +20,110 @@ jobs:
   check:
     name: fmt, clippy, test
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Install the system packages
+        run: |
+          # ALSA headers for the audio crates; Xvfb, Mesa (software Vulkan and OpenGL) and
+          # the X keyboard library to open the player's window without a screen.
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev pkg-config \
+            xvfb libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri
       - name: Install Rust
         id: rust
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
           echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
+        id: cache
         with:
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: ${{ runner.os }}-rust-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-workspace-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-rust-${{ steps.rust.outputs.version }}-
+            ${{ runner.os }}-workspace-${{ steps.rust.outputs.version }}-
       - run: cargo fmt --all --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
+      - run: cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
+      - name: Build the tests and the programs
+        run: cargo test --workspace --locked --no-run && cargo build --workspace --locked
+      # Saved once everything is built, even when a later step fails, so that the next run
+      # does not compile everything again.
+      - uses: actions/cache/save@v6
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-workspace-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+      - name: The server pulls in no window or audio crate
+        run: |
+          crates=$(cargo tree --locked -p rustmusic-server -e normal,build --prefix none --format '{p}' | cut -d' ' -f1 | sort -u)
+          echo "$crates" | tr '\n' ' '
+          echo
+          if echo "$crates" | grep -E -x 'eframe|egui|egui-winit|egui-wgpu|epaint|winit|wgpu|glow|rodio|cpal|symphonia|alsa|alsa-sys'; then
+            echo "::error::rustmusic-server depends on a window or audio crate"
+            exit 1
+          fi
+          echo "rustmusic-server: $(echo "$crates" | wc -l) crates, none of them for a window or sound"
+      - run: cargo test --workspace --locked
+      - name: Self-test of the player under Xvfb
+        continue-on-error: true
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          RUST_LOG: info
+        run: |
+          timeout 300 xvfb-run -a -s "-screen 0 1280x800x24" target/debug/rustmusic --self-test
 
+  screenshots:
+    name: screenshots
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install the system packages
+        run: |
+          # ALSA headers for the audio crates, Mesa's software Vulkan (lavapipe) to render
+          # without a GPU, and fonts for the non-Latin names of the generated library.
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev pkg-config libvulkan1 mesa-vulkan-drivers \
+            fontconfig fonts-noto-core fonts-noto-cjk
+      - name: Install Rust
+        id: rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-workspace-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-workspace-${{ steps.rust.outputs.version }}-
+      - name: Render the screens
+        env:
+          SCREENSHOT_DIR: ${{ github.workspace }}/screenshots
+        run: cargo test --locked -p rustmusic --test screenshots -- --ignored --nocapture
+      - uses: actions/upload-artifact@v7
+        with:
+          name: screenshots
+          path: screenshots/*.png
+          if-no-files-found: error
+          retention-days: 14
