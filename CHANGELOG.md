@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 uses version numbers of the form `MAJOR.MINOR.PATCH`. Versions before 3.0.0 were development
 versions without a changelog.
 
+## [5.3.2] - 2026-12-05
+
+Clickable things look clickable, album and artist pages scroll as one piece, and scroll bars
+keep out of the way. The server, its routes and its answers are unchanged.
+
+### Changed
+
+- **The mouse cursor becomes a hand** over everything that does something on one click:
+  buttons, the sidebar, album and artist cards, section titles, menus, switches, the theme
+  choice, the floating player's controls, the seek bar and the volume, and the queue's
+  buttons. Disabled buttons keep the arrow, the search field keeps the text cursor, and a
+  track row keeps the arrow (one click selects it, a double click plays it). Some controls
+  that did not change under the pointer now do, like their neighbours: the switches, the
+  theme choice, the shuffle and repeat buttons when they are on, the queue button while the
+  queue is open, the queue's **Clear**, and the link to the files that could not be read.
+- **Album and artist pages no longer have a bar across the top.** The page scrolls as one
+  piece from the top of the window, the cover's colour scrolling away with it, and nothing is
+  cut off at its edges; the back and rescan buttons float over the page as small round
+  buttons.
+- **Scroll bars are thinner and quieter, and sit at the edge of the page**, clear of the rows
+  and cards (in the queue, at the edge of its panel). They show while the pointer is over the
+  list or it scrolls, and fade away otherwise.
+
 ## [5.3.1] - 2026-12-05
 
 The sidebar and the queue fill their side of the window, a highlighted track row is a little
@@ -465,6 +488,7 @@ albums and artists stay the ones of the 2.x versions, but several answers change
   (`RUSTMUSIC_HOST`) to serve other host names.
 - `GET /` returns a different welcome message and a `version` field.
 
+[5.3.2]: https://github.com/notneedles/RustMusic/releases/tag/5.3.2
 [5.3.1]: https://github.com/notneedles/RustMusic/releases/tag/5.3.1
 [5.3.0]: https://github.com/notneedles/RustMusic/releases/tag/5.3.0
 [5.2.0]: https://github.com/notneedles/RustMusic/releases/tag/5.2.0
