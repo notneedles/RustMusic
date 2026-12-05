@@ -75,9 +75,9 @@ large screens, in the same colours. The server, its routes and its answers are u
 ### Fixed
 
 - With the window minimised or hidden behind other windows, playback goes on to the next
-  track. Before, it stopped at the end of the current track until the window was shown again,
-  and media keys pressed meanwhile all took effect at once when it came back. The system's
-  media panel and the saved queue now also follow along while the window is hidden.
+  track. Before, it stopped at the end of the current track until the window was shown again.
+  The new media keys, the system's media panel and the saved queue also keep working while the
+  window is hidden.
 
 The settings file of 5.1.0 is read as it is; the automatic scan is on when it has no setting
 for it.
