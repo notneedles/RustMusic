@@ -81,11 +81,17 @@ impl Grid {
     /// A grid `width` wide: cells of about 210 points (at least 150), stretched so that each
     /// row fills the width.
     pub fn new(width: f32, count: usize) -> Self {
+        Self::with_cells(width, count, 210.0, 150.0)
+    }
+
+    /// A grid `width` wide whose cells aim for `target` points, at least `min`, stretched so
+    /// that each row fills the width.
+    pub fn with_cells(width: f32, count: usize, target: f32, min: f32) -> Self {
         let layout::Columns {
             count: columns,
             width: card,
             gap,
-        } = layout::grid_columns(width, 210.0, 150.0, 24.0);
+        } = layout::grid_columns(width, target, min, 24.0);
         Self {
             columns,
             card,
@@ -1100,25 +1106,24 @@ impl PlayerApp {
             ..HeaderAction::default()
         };
         let buttons = Rect::from_min_size(pos2(left, y), vec2(text_width, buttons_height));
-        ui.scope_builder(
+        // A child that does not move the page's cursor (the header's rect is allocated).
+        let mut child = ui.new_child(
             UiBuilder::new()
                 .max_rect(buttons)
                 .layout(Layout::left_to_right(Align::Center)),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                action.play =
-                    widgets::pill_button(ui, Some(Icon::Play), "Play", "Play album", true)
-                        .clicked();
-                action.shuffle = widgets::pill_button(
-                    ui,
-                    Some(Icon::Shuffle),
-                    "Shuffle",
-                    "Shuffle album",
-                    false,
-                )
-                .clicked();
-            },
         );
+        child.spacing_mut().item_spacing.x = 12.0;
+        action.play =
+            widgets::pill_button(&mut child, Some(Icon::Play), "Play", "Play album", true)
+                .clicked();
+        action.shuffle = widgets::pill_button(
+            &mut child,
+            Some(Icon::Shuffle),
+            "Shuffle",
+            "Shuffle album",
+            false,
+        )
+        .clicked();
         action
     }
 
@@ -1525,7 +1530,7 @@ impl PlayerApp {
             .id_salt("artists-grid")
             .auto_shrink([false, false])
             .show_viewport(ui, |ui, viewport| {
-                let grid = Grid::new(ui.available_width(), artists.len());
+                let grid = Grid::with_cells(ui.available_width(), artists.len(), 170.0, 130.0);
                 ui.set_height(grid.height() + 8.0 + BOTTOM_ROOM);
                 let origin = ui.max_rect().min + vec2(0.0, 8.0);
                 let rows = grid.visible_rows(viewport.min.y, viewport.max.y);
@@ -1892,16 +1897,15 @@ impl PlayerApp {
                 pos2(rect.right() - 26.0, rect.center().y),
                 Vec2::splat(28.0),
             );
-            ui.scope_builder(UiBuilder::new().max_rect(clear_rect), |ui| {
-                clear = widgets::icon_button(
-                    ui,
-                    Icon::Close,
-                    "Clear the search",
-                    28.0,
-                    IconLook::Plain,
-                )
-                .clicked();
-            });
+            let mut child = ui.new_child(UiBuilder::new().max_rect(clear_rect));
+            clear = widgets::icon_button(
+                &mut child,
+                Icon::Close,
+                "Clear the search",
+                28.0,
+                IconLook::Plain,
+            )
+            .clicked();
         }
         if clear {
             self.search.clear();

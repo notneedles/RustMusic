@@ -242,7 +242,7 @@ from under it.
 - On the right: mute, the volume line, and the button that shows or hides the queue.
 
 In a narrow window the player gets narrower too: the volume line is left out first (the mute
-button stays), then shuffle and repeat.
+button stays), then shuffle, repeat and mute.
 
 Sound goes to the computer's default sound device. When there is none, the player says "No
 audio device found"; RustMusic looks for a device again each time you start a track, so

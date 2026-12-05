@@ -101,7 +101,7 @@ pub fn grid_columns(width: f32, target: f32, min: f32, gap: f32) -> Columns {
 
 /// Below this content width, the album page puts its cover above its title instead of beside
 /// it.
-pub const ALBUM_STACK_BELOW: f32 = 640.0;
+pub const ALBUM_STACK_BELOW: f32 = 560.0;
 /// Space between the cover and the text of the album page's header.
 pub const ALBUM_HEADER_GAP: f32 = 34.0;
 
@@ -128,7 +128,7 @@ pub fn album_header(width: f32) -> AlbumHeader {
             text_width: width.max(1.0),
         }
     } else {
-        let cover = (width * 0.28).clamp(200.0, 280.0).round();
+        let cover = (width * 0.28).clamp(170.0, 280.0).round();
         AlbumHeader {
             stacked: false,
             cover,
@@ -223,7 +223,11 @@ mod tests {
             972.0
         ));
         assert!(album_header(1580.0).cover <= 280.0);
-        let narrow = album_header(608.0);
+        // The smallest window keeps the cover beside the text, smaller.
+        let small = album_header(608.0);
+        assert!(!small.stacked);
+        assert!(small.cover >= 170.0 && small.cover < 200.0, "{small:?}");
+        let narrow = album_header(500.0);
         assert!(narrow.stacked);
         assert!(narrow.cover <= 240.0);
         let tiny = album_header(200.0);

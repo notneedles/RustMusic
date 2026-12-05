@@ -123,6 +123,16 @@ fn resize(harness: &mut Harness<'_, PlayerApp>, size: egui::Vec2) {
     harness.run_ok();
 }
 
+/// Scrolls the home page back to its top.
+fn home_to_top(harness: &mut Harness<'_, PlayerApp>) {
+    for _ in 0..8 {
+        harness
+            .get_by_role_and_label(Role::Button, "Show all tracks")
+            .scroll_up();
+        harness.run_ok();
+    }
+}
+
 fn click(harness: &mut Harness<'_, PlayerApp>, label: &str) {
     harness.get_by_role_and_label(Role::Button, label).click();
     harness.run_ok();
@@ -205,6 +215,7 @@ fn screenshots() {
     // A large screen.
     resize(&mut harness, LARGE);
     click(&mut harness, "Home");
+    home_to_top(&mut harness);
     settle(&mut harness, |app| app.page() == &Page::Home);
     save(&mut harness, "20-home-1920");
     click(&mut harness, "Albums");
@@ -236,6 +247,7 @@ fn screenshots() {
     // The smallest window, with the queue closed and open.
     resize(&mut harness, SMALL);
     click(&mut harness, "Home");
+    home_to_top(&mut harness);
     settle(&mut harness, |app| app.page() == &Page::Home);
     save(&mut harness, "30-home-small");
     click(&mut harness, "Albums");

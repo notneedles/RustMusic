@@ -27,7 +27,7 @@ pub const PILL_SPACE: f32 = PILL_HEIGHT + PILL_GAP;
 const PILL_MAX_WIDTH: f32 = 760.0;
 /// Below this width the volume line is left out (the mute button stays).
 const PILL_COMPACT: f32 = 600.0;
-/// Below this width shuffle and repeat are left out too.
+/// Below this width shuffle, repeat and mute are left out too.
 const PILL_TINY: f32 = 470.0;
 /// Width of the queue panel (without the space around it).
 const QUEUE_WIDTH: f32 = 320.0;
@@ -69,7 +69,14 @@ impl PlayerApp {
         let compact = rect.width() < PILL_COMPACT;
         let tiny = rect.width() < PILL_TINY;
         let controls_width = if tiny { 112.0 } else { 178.0 };
-        let volume_width = if compact { 72.0 } else { 154.0 };
+        // Very narrow: only the queue button is left on the right (no mute), for the title.
+        let volume_width = if tiny {
+            36.0
+        } else if compact {
+            72.0
+        } else {
+            154.0
+        };
         let left = Rect::from_min_size(
             pos2(rect.left() + 14.0, rect.top()),
             vec2(controls_width, rect.height()),
@@ -93,7 +100,7 @@ impl PlayerApp {
             UiBuilder::new()
                 .max_rect(right)
                 .layout(Layout::right_to_left(Align::Center)),
-            |ui| self.volume_controls(ui, compact),
+            |ui| self.volume_controls(ui, compact, tiny),
         );
     }
 
@@ -365,8 +372,9 @@ impl PlayerApp {
         }
     }
 
-    /// Right to left: the queue button, the volume line, mute.
-    fn volume_controls(&mut self, ui: &mut Ui, compact: bool) {
+    /// Right to left: the queue button, the volume line (not when `compact`), mute (not when
+    /// `tiny`).
+    fn volume_controls(&mut self, ui: &mut Ui, compact: bool, tiny: bool) {
         ui.spacing_mut().item_spacing.x = 4.0;
         let (look, label) = if self.show_queue {
             (IconLook::On, "Hide the queue")
@@ -386,6 +394,9 @@ impl PlayerApp {
             if response.drag_stopped() || (response.changed() && !response.dragged()) {
                 self.commit_volume();
             }
+        }
+        if tiny {
+            return;
         }
         let (icon, label) = if self.playback.muted() || self.playback.volume() <= 0.0 {
             (Icon::Muted, "Unmute")
