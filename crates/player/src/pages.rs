@@ -575,8 +575,9 @@ impl PlayerApp {
         let side = self.page_margin.round() as i8;
         let detail = matches!(self.page, Page::Album(_) | Page::Artist(_));
         let up = if detail { PAGE_TOP } else { 0 };
-        // The title row (48 points) and the space under it (10), as on the other pages.
-        let padding_top = if detail { PAGE_TOP + 58 } else { 0 };
+        // The title row (48 points), the spacing after it (8) and the space under it (10), as on
+        // the other pages, so the unscrolled page starts where it did under the title row.
+        let padding_top = if detail { PAGE_TOP + 66 } else { 0 };
         (
             Margin {
                 left: side,
