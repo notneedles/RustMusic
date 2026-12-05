@@ -356,11 +356,15 @@ Where it does not work:
 - **Appearance**: a dark theme (the default) and a light theme.
 - **About**: the version and the credits.
 
-![An album playing in the dark theme, with the queue open](docs/screenshots/album-playing.png)
+![An album page while it plays, in the dark theme: the cover with the title, artist, genre and year beside it, the track list, and the queue open on the right](docs/screenshots/album-playing.png)
+
+![The search page with results for "night": an album and the matching tracks](docs/screenshots/search.png)
 
 ![The tracks table with the menu of a track open: Play, Play Next, Add to Queue, Go to Album, Go to Artist](docs/screenshots/track-menu.png)
 
 ![The home page in the light theme, with a track playing](docs/screenshots/home-light.png)
+
+![The home page on a 1920 × 1080 screen: five large album covers across with the start of the next one, the newest tracks in four columns, and the artists](docs/screenshots/home-1920.png)
 
 The player remembers the folder, the online switch, the automatic scan switch, the theme, the
 volume, mute, shuffle and repeat (in `settings.json`), the size and position of the window and
@@ -986,6 +990,9 @@ The tests need no internet access and no real music file:
 - `crates/player/tests/ui.rs` drives the player's interface with
   [egui_kittest](https://crates.io/crates/egui_kittest) on a generated library, with a fake
   sound output.
+- `crates/player/tests/hidden.rs` drives the player without any window or drawing, as when
+  the window is minimised or hidden: the next track starts when one ends, media keys work, the
+  system's media panel is told what plays and the queue is saved.
 - `crates/player/tests/rtl.rs` checks the layout of Hebrew and Arabic names with real fonts.
   It only runs on Linux and needs the Noto fonts (`sudo apt install fonts-noto-core`); without
   them it fails rather than skipping.
@@ -1016,7 +1023,8 @@ xvfb-run -a -s "-screen 0 1280x800x24" target/debug/rustmusic --self-test
 ```
 
 Screenshots of the main screens are rendered by an ignored test, into the folder named by
-`SCREENSHOT_DIR` (or `target/screenshots`). It needs a wgpu adapter; Mesa's software Vulkan
+`SCREENSHOT_DIR` (or `target/screenshots`), at 1280 × 800, at 1920 × 1080 (files ending in
+`-1920`) and at the smallest window, 900 × 600 (files ending in `-small`). It needs a wgpu adapter; Mesa's software Vulkan
 (lavapipe) is enough, and the Noto fonts give the sample names in other scripts:
 
 ```sh
