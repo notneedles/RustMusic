@@ -1,0 +1,245 @@
+//! The player's settings, kept in a small JSON file in the operating system's configuration
+//! folder for the app, and where that folder and the cache folder are.
+//!
+//! A missing file gives the defaults. A damaged file also gives the defaults (with a message);
+//! it is replaced the next time a setting changes. Unknown fields are ignored and missing ones
+//! take their default, so older and newer versions can share the file.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::queue::RepeatMode;
+
+/// Name of the settings file.
+pub const SETTINGS_FILE: &str = "settings.json";
+/// Name of the library cache file.
+pub const CACHE_FILE: &str = "library-cache.json";
+
+/// Light or dark look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+}
+
+/// Everything the player remembers between runs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// The music folder, once chosen.
+    pub music_folder: Option<PathBuf>,
+    /// Whether missing covers may be looked up on MusicBrainz and the Cover Art Archive.
+    pub online: bool,
+    pub theme: Theme,
+    /// Volume from 0 to 1.
+    pub volume: f32,
+    pub muted: bool,
+    pub shuffle: bool,
+    pub repeat: RepeatMode,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            music_folder: None,
+            online: true,
+            theme: Theme::Dark,
+            volume: 0.8,
+            muted: false,
+            shuffle: false,
+            repeat: RepeatMode::Off,
+        }
+    }
+}
+
+impl Settings {
+    /// Reads the settings file. Returns the defaults when it is missing; when it cannot be
+    /// read or understood, returns the defaults and a message saying so.
+    pub fn load(path: &Path) -> (Self, Option<String>) {
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return (Self::default(), None);
+            }
+            Err(error) => {
+                log::warn!("cannot read {}: {error}", path.display());
+                return (
+                    Self::default(),
+                    Some("The settings file could not be read, so the defaults are used.".into()),
+                );
+            }
+        };
+        match serde_json::from_str::<Self>(&text) {
+            Ok(settings) => (settings.sanitized(), None),
+            Err(error) => {
+                log::warn!("damaged settings file {}: {error}", path.display());
+                (
+                    Self::default(),
+                    Some("The settings file was damaged, so the defaults are used.".into()),
+                )
+            }
+        }
+    }
+
+    /// Writes the settings file, creating its folder. The file is written next to its final
+    /// place and then renamed, so a crash cannot leave half a file.
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        let text = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
+        write_atomically(path, text.as_bytes())
+    }
+
+    /// Values that make sense: a volume between 0 and 1.
+    fn sanitized(mut self) -> Self {
+        self.volume = if self.volume.is_finite() {
+            self.volume.clamp(0.0, 1.0)
+        } else {
+            Self::default().volume
+        };
+        self
+    }
+}
+
+/// Writes `bytes` to `path` through a temporary file in the same folder.
+pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let folder = path
+        .parent()
+        .ok_or_else(|| io::Error::other("the file has no folder"))?;
+    fs::create_dir_all(folder)?;
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(".tmp");
+    let temporary = PathBuf::from(temporary);
+    fs::write(&temporary, bytes)?;
+    fs::rename(&temporary, path).inspect_err(|_| {
+        let _ = fs::remove_file(&temporary);
+    })
+}
+
+/// Where the player keeps its files. A `None` path means "do not keep it".
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AppPaths {
+    pub settings_file: Option<PathBuf>,
+    pub cache_file: Option<PathBuf>,
+}
+
+impl AppPaths {
+    /// The operating system's folders for the app:
+    ///
+    /// * Linux: `~/.config/rustmusic/settings.json` and `~/.cache/rustmusic/library-cache.json`
+    ///   (or under `$XDG_CONFIG_HOME` and `$XDG_CACHE_HOME`);
+    /// * macOS: `~/Library/Application Support/RustMusic/settings.json` and
+    ///   `~/Library/Caches/RustMusic/library-cache.json`;
+    /// * Windows: `%APPDATA%\RustMusic\config\settings.json` and
+    ///   `%LOCALAPPDATA%\RustMusic\cache\library-cache.json`.
+    pub fn system() -> Self {
+        match directories::ProjectDirs::from("", "", "RustMusic") {
+            Some(dirs) => Self {
+                settings_file: Some(dirs.config_dir().join(SETTINGS_FILE)),
+                cache_file: Some(dirs.cache_dir().join(CACHE_FILE)),
+            },
+            None => {
+                log::warn!("no home folder: settings and the library cache are not kept");
+                Self::default()
+            }
+        }
+    }
+
+    /// Both files in one folder (for tests and the self-test).
+    pub fn in_folder(folder: &Path) -> Self {
+        Self {
+            settings_file: Some(folder.join(SETTINGS_FILE)),
+            cache_file: Some(folder.join(CACHE_FILE)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_file_gives_the_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, warning) = Settings::load(&dir.path().join("settings.json"));
+        assert_eq!(settings, Settings::default());
+        assert_eq!(warning, None);
+        assert!(settings.online, "online extras are on by default");
+        assert_eq!(settings.theme, Theme::Dark);
+        assert_eq!(settings.music_folder, None);
+        assert_eq!(settings.repeat, RepeatMode::Off);
+    }
+
+    #[test]
+    fn settings_are_saved_and_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested/folder/settings.json");
+        let settings = Settings {
+            music_folder: Some(dir.path().join("Musique été")),
+            online: false,
+            theme: Theme::Light,
+            volume: 0.25,
+            muted: true,
+            shuffle: true,
+            repeat: RepeatMode::One,
+        };
+        settings.save(&path).unwrap();
+        let (read, warning) = Settings::load(&path);
+        assert_eq!(read, settings);
+        assert_eq!(warning, None);
+        assert!(!path.with_extension("json.tmp").exists());
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"theme\": \"light\""), "{text}");
+        assert!(text.contains("\"repeat\": \"one\""), "{text}");
+    }
+
+    #[test]
+    fn a_damaged_file_gives_the_defaults_and_a_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for damaged in ["{ not json", "[1, 2]", "{\"volume\": \"loud\"}", ""] {
+            std::fs::write(&path, damaged).unwrap();
+            let (settings, warning) = Settings::load(&path);
+            assert_eq!(settings, Settings::default(), "{damaged}");
+            assert!(warning.unwrap().contains("damaged"), "{damaged}");
+        }
+    }
+
+    #[test]
+    fn missing_and_unknown_fields_are_tolerated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{"online": false, "future": 1, "volume": 7}"#).unwrap();
+        let (settings, warning) = Settings::load(&path);
+        assert_eq!(warning, None);
+        assert!(!settings.online);
+        assert!((settings.volume - 1.0).abs() < f32::EPSILON, "clamped");
+        assert_eq!(settings.theme, Theme::Dark);
+    }
+
+    #[test]
+    fn a_folder_in_place_of_the_file_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, warning) = Settings::load(dir.path());
+        assert_eq!(settings, Settings::default());
+        assert!(warning.is_some());
+        assert!(Settings::default().save(dir.path()).is_err());
+    }
+
+    #[test]
+    fn paths_in_a_folder() {
+        let paths = AppPaths::in_folder(Path::new("/tmp/x"));
+        assert_eq!(
+            paths.settings_file,
+            Some(PathBuf::from("/tmp/x/settings.json"))
+        );
+        assert_eq!(
+            paths.cache_file,
+            Some(PathBuf::from("/tmp/x/library-cache.json"))
+        );
+    }
+}

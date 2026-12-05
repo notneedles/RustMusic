@@ -1,0 +1,555 @@
+//! Playback control: the [`Queue`] driving an [`AudioOutput`].
+//!
+//! [`Playback`] decides what to start, when to move on and what to tell the listener; the
+//! output only plays one file at a time. Tests drive it with a fake output.
+
+use std::path::Path;
+use std::time::Duration;
+
+use rustmusic_core::models::Track;
+
+use crate::formats;
+use crate::queue::{Advance, Queue, RepeatMode, Rng};
+
+/// Below this position, "previous" goes to the previous track; from it on, it restarts the
+/// current one.
+pub const RESTART_THRESHOLD: Duration = Duration::from_secs(3);
+
+/// Something the output reports on its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutputEvent {
+    /// The file that was started played to its end.
+    Finished,
+    /// The file that was started cannot be decoded.
+    Failed(String),
+}
+
+/// Where sound goes. One file plays at a time; starting another replaces it.
+pub trait AudioOutput {
+    /// Whether sound can be played at all (false when the computer has no audio device).
+    fn is_available(&self) -> bool;
+    /// Starts playing the file from its beginning, replacing what was playing.
+    fn start(&mut self, path: &Path);
+    fn pause(&mut self);
+    fn resume(&mut self);
+    /// Stops and forgets the current file.
+    fn stop(&mut self);
+    fn seek(&mut self, position: Duration);
+    /// Sets the volume, from 0 (silent) to 1 (full).
+    fn set_volume(&mut self, volume: f32);
+    /// The position in the current file.
+    fn position(&self) -> Duration;
+    /// The next event about the file that was started last, if any.
+    fn poll_event(&mut self) -> Option<OutputEvent>;
+}
+
+/// Whether something is playing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Stopped,
+    Playing,
+    Paused,
+}
+
+/// The queue, the output and the playback state.
+pub struct Playback {
+    output: Box<dyn AudioOutput>,
+    queue: Queue<Track>,
+    status: Status,
+    volume: f32,
+    muted: bool,
+    notices: Vec<String>,
+    told_no_device: bool,
+}
+
+impl Playback {
+    pub fn new(output: Box<dyn AudioOutput>, rng: Rng) -> Self {
+        let mut playback = Self {
+            output,
+            queue: Queue::new(rng),
+            status: Status::Stopped,
+            volume: 0.8,
+            muted: false,
+            notices: Vec::new(),
+            told_no_device: false,
+        };
+        playback.apply_volume();
+        playback
+    }
+
+    pub fn status(&self) -> Status {
+        self.status
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.status == Status::Playing
+    }
+
+    /// Whether the output can play sound.
+    pub fn has_output(&self) -> bool {
+        self.output.is_available()
+    }
+
+    pub fn queue(&self) -> &Queue<Track> {
+        &self.queue
+    }
+
+    /// The current track, playing, paused or stopped.
+    pub fn current(&self) -> Option<&Track> {
+        self.queue.current()
+    }
+
+    /// The position in the current track (zero when stopped).
+    pub fn position(&self) -> Duration {
+        if self.status == Status::Stopped {
+            Duration::ZERO
+        } else {
+            self.output.position()
+        }
+    }
+
+    /// The length of the current track, when its file says.
+    pub fn duration(&self) -> Option<Duration> {
+        self.current()
+            .and_then(|track| track.duration_ms)
+            .map(Duration::from_millis)
+    }
+
+    pub fn volume(&self) -> f32 {
+        self.volume
+    }
+
+    pub fn muted(&self) -> bool {
+        self.muted
+    }
+
+    pub fn shuffle(&self) -> bool {
+        self.queue.shuffle()
+    }
+
+    pub fn repeat(&self) -> RepeatMode {
+        self.queue.repeat()
+    }
+
+    /// Short messages for the listener, such as a skipped file; taken once.
+    pub fn take_notices(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notices)
+    }
+
+    /// Plays `tracks` from the one at `start`, and queues the rest of them.
+    pub fn play_list(&mut self, tracks: Vec<Track>, start: usize) {
+        self.queue.set_items(tracks, start);
+        self.start_current();
+    }
+
+    /// Play when paused or stopped, pause when playing.
+    pub fn toggle(&mut self) {
+        match self.status {
+            Status::Playing => {
+                self.output.pause();
+                self.status = Status::Paused;
+            }
+            Status::Paused => {
+                self.output.resume();
+                self.status = Status::Playing;
+            }
+            Status::Stopped => self.start_current(),
+        }
+    }
+
+    /// Stops playback; the queue is kept.
+    pub fn stop(&mut self) {
+        self.output.stop();
+        self.status = Status::Stopped;
+    }
+
+    /// Goes to the next track (or stops at the end with repeat off).
+    pub fn next(&mut self) {
+        if self.queue.advance(Advance::Skip).is_some() {
+            self.start_current();
+        } else {
+            self.stop();
+        }
+    }
+
+    /// Restarts the current track when it has played for a few seconds, otherwise goes to the
+    /// previous one.
+    pub fn previous(&mut self) {
+        if self.status != Status::Stopped && self.output.position() >= RESTART_THRESHOLD {
+            self.output.seek(Duration::ZERO);
+            return;
+        }
+        if self.queue.previous().is_some() {
+            self.start_current();
+        }
+    }
+
+    /// Plays the upcoming track `offset` places after the current one.
+    pub fn jump_ahead(&mut self, offset: usize) {
+        if self.queue.jump_ahead(offset).is_some() {
+            self.start_current();
+        }
+    }
+
+    pub fn seek(&mut self, position: Duration) {
+        if self.status != Status::Stopped {
+            self.output.seek(position);
+        }
+    }
+
+    pub fn set_volume(&mut self, volume: f32) {
+        self.volume = if volume.is_finite() {
+            volume.clamp(0.0, 1.0)
+        } else {
+            self.volume
+        };
+        self.apply_volume();
+    }
+
+    pub fn set_muted(&mut self, muted: bool) {
+        self.muted = muted;
+        self.apply_volume();
+    }
+
+    pub fn set_shuffle(&mut self, shuffle: bool) {
+        self.queue.set_shuffle(shuffle);
+    }
+
+    pub fn set_repeat(&mut self, repeat: RepeatMode) {
+        self.queue.set_repeat(repeat);
+    }
+
+    /// Reacts to what the output reports: moves on at the end of a track, skips a file that
+    /// cannot be decoded. Call it regularly (every frame).
+    pub fn tick(&mut self) {
+        // A bounded loop: each event is handled once, and a file that fails at once cannot
+        // keep this loop going for more than the length of the queue.
+        for _ in 0..=self.queue.len() {
+            let Some(event) = self.output.poll_event() else {
+                return;
+            };
+            if self.status == Status::Stopped {
+                continue;
+            }
+            match event {
+                OutputEvent::Finished => {
+                    if self.queue.advance(Advance::Ended).is_some() {
+                        self.start_current();
+                    } else {
+                        self.stop();
+                    }
+                }
+                OutputEvent::Failed(reason) => {
+                    let title = self.current().map(|track| track.title.clone());
+                    log::warn!("cannot decode {title:?}: {reason}");
+                    self.notices.push(format!(
+                        "Skipped “{}”: the file could not be decoded.",
+                        title.unwrap_or_default()
+                    ));
+                    self.skip_forward();
+                }
+            }
+        }
+    }
+
+    /// Starts the current track, skipping forward over tracks whose format can never be
+    /// played. Stops when no track of the queue can be played.
+    fn start_current(&mut self) {
+        if !self.output.is_available() {
+            if !self.told_no_device {
+                self.notices
+                    .push("No audio device was found, so nothing can be played.".to_owned());
+                self.told_no_device = true;
+            }
+            self.status = Status::Stopped;
+            return;
+        }
+        if self.queue.is_empty() {
+            self.status = Status::Stopped;
+            return;
+        }
+        for _ in 0..self.queue.len() {
+            let Some(track) = self.queue.current() else {
+                break;
+            };
+            if formats::is_playable(&track.format) {
+                let path = Path::new(&track.path).to_path_buf();
+                self.output.start(&path);
+                self.apply_volume();
+                self.status = Status::Playing;
+                return;
+            }
+            self.notices.push(format!(
+                "Skipped “{}”: {}",
+                track.title,
+                formats::unplayable_hint(&track.format)
+            ));
+            if self.queue.advance(Advance::Skip).is_none() {
+                break;
+            }
+        }
+        self.stop();
+    }
+
+    /// Moves past a track that failed, without repeating it.
+    fn skip_forward(&mut self) {
+        if self.queue.advance(Advance::Skip).is_some() {
+            self.start_current();
+        } else {
+            self.stop();
+        }
+    }
+
+    fn apply_volume(&mut self) {
+        let level = if self.muted {
+            0.0
+        } else {
+            // A square curve sounds more even than a straight one.
+            self.volume * self.volume
+        };
+        self.output.set_volume(level);
+    }
+
+    /// Stops playback for good (the window is closing).
+    pub fn shutdown(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    use rustmusic_core::library::{FileInfo, track_from};
+
+    use crate::testing::{FakeLog, FakeOutput};
+
+    fn track(name: &str, format: &str) -> Track {
+        let info = FileInfo {
+            title: Some(name.to_uppercase()),
+            duration_ms: Some(180_000),
+            ..FileInfo::default()
+        };
+        track_from(Path::new(&format!("/m/{name}.{format}")), 1, &info)
+    }
+
+    fn tracks(names: &[&str]) -> Vec<Track> {
+        names.iter().map(|name| track(name, "mp3")).collect()
+    }
+
+    fn playback() -> (Playback, Arc<Mutex<FakeLog>>) {
+        let (output, log) = FakeOutput::with_log();
+        (Playback::new(Box::new(output), Rng::new(5)), log)
+    }
+
+    fn calls(log: &Arc<Mutex<FakeLog>>) -> Vec<String> {
+        std::mem::take(&mut log.lock().unwrap().calls)
+    }
+
+    fn push_event(log: &Arc<Mutex<FakeLog>>, event: OutputEvent) {
+        log.lock().unwrap().events.push(event);
+    }
+
+    #[test]
+    fn playing_a_list_starts_the_chosen_track_and_queues_the_rest() {
+        let (mut playback, log) = playback();
+        playback.play_list(tracks(&["a", "b", "c"]), 1);
+        assert_eq!(calls(&log), ["start b.mp3"]);
+        assert_eq!(playback.status(), Status::Playing);
+        assert_eq!(playback.current().unwrap().title, "B");
+        let upcoming: Vec<_> = playback
+            .queue()
+            .upcoming()
+            .map(|t| t.title.clone())
+            .collect();
+        assert_eq!(upcoming, ["C"]);
+        assert_eq!(playback.duration(), Some(Duration::from_secs(180)));
+    }
+
+    #[test]
+    fn toggling_pauses_and_resumes() {
+        let (mut playback, log) = playback();
+        playback.toggle();
+        assert_eq!(playback.status(), Status::Stopped, "nothing queued");
+        playback.play_list(tracks(&["a"]), 0);
+        playback.toggle();
+        assert_eq!(playback.status(), Status::Paused);
+        playback.toggle();
+        assert_eq!(playback.status(), Status::Playing);
+        playback.stop();
+        playback.toggle();
+        assert_eq!(playback.status(), Status::Playing, "stopped starts again");
+        assert_eq!(
+            calls(&log),
+            ["start a.mp3", "pause", "resume", "stop", "start a.mp3"]
+        );
+    }
+
+    #[test]
+    fn the_next_track_starts_when_one_ends() {
+        let (mut playback, log) = playback();
+        playback.play_list(tracks(&["a", "b"]), 0);
+        push_event(&log, OutputEvent::Finished);
+        playback.tick();
+        assert_eq!(playback.current().unwrap().title, "B");
+        push_event(&log, OutputEvent::Finished);
+        playback.tick();
+        assert_eq!(playback.status(), Status::Stopped, "end of the queue");
+        assert_eq!(playback.current().unwrap().title, "B");
+        assert_eq!(calls(&log), ["start a.mp3", "start b.mp3", "stop"]);
+        assert_eq!(playback.position(), Duration::ZERO);
+    }
+
+    #[test]
+    fn repeat_one_replays_and_repeat_all_wraps() {
+        let (mut playback, log) = playback();
+        playback.set_repeat(RepeatMode::One);
+        playback.play_list(tracks(&["a", "b"]), 0);
+        push_event(&log, OutputEvent::Finished);
+        playback.tick();
+        playback.set_repeat(RepeatMode::All);
+        playback.next();
+        push_event(&log, OutputEvent::Finished);
+        playback.tick();
+        assert_eq!(
+            calls(&log),
+            ["start a.mp3", "start a.mp3", "start b.mp3", "start a.mp3"]
+        );
+        assert_eq!(playback.repeat(), RepeatMode::All);
+    }
+
+    #[test]
+    fn next_at_the_end_stops() {
+        let (mut playback, log) = playback();
+        playback.play_list(tracks(&["a"]), 0);
+        playback.next();
+        assert_eq!(playback.status(), Status::Stopped);
+        assert_eq!(calls(&log), ["start a.mp3", "stop"]);
+    }
+
+    #[test]
+    fn previous_restarts_after_three_seconds_and_goes_back_before() {
+        let (mut playback, log) = playback();
+        playback.play_list(tracks(&["a", "b"]), 1);
+        log.lock().unwrap().position = Duration::from_secs(10);
+        playback.previous();
+        assert_eq!(playback.current().unwrap().title, "B");
+        log.lock().unwrap().position = Duration::from_secs(1);
+        playback.previous();
+        assert_eq!(playback.current().unwrap().title, "A");
+        playback.previous();
+        assert_eq!(playback.current().unwrap().title, "A", "first track");
+        assert_eq!(
+            calls(&log),
+            ["start b.mp3", "seek 0", "start a.mp3", "start a.mp3"]
+        );
+    }
+
+    #[test]
+    fn unplayable_formats_are_skipped_with_a_notice() {
+        let (mut playback, log) = playback();
+        let list = vec![track("a", "ape"), track("b", "flac"), track("c", "opus")];
+        playback.play_list(list.clone(), 0);
+        assert_eq!(calls(&log), ["start b.flac"]);
+        let notices = playback.take_notices();
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].contains("APE files"), "{notices:?}");
+        assert!(playback.take_notices().is_empty(), "taken once");
+
+        playback.play_list(vec![list[0].clone(), list[2].clone()], 0);
+        assert_eq!(playback.status(), Status::Stopped, "nothing playable");
+        assert_eq!(playback.take_notices().len(), 2);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_decoded_is_skipped() {
+        let (mut playback, log) = playback();
+        playback.play_list(tracks(&["a", "b"]), 0);
+        push_event(&log, OutputEvent::Failed("bad data".into()));
+        playback.tick();
+        assert_eq!(playback.current().unwrap().title, "B");
+        let notices = playback.take_notices();
+        assert_eq!(notices, ["Skipped “A”: the file could not be decoded."]);
+        push_event(&log, OutputEvent::Failed("bad data".into()));
+        playback.tick();
+        assert_eq!(playback.status(), Status::Stopped);
+        assert_eq!(calls(&log), ["start a.mp3", "start b.mp3", "stop"]);
+    }
+
+    #[test]
+    fn a_failing_track_with_repeat_one_does_not_loop() {
+        let (mut playback, log) = playback();
+        playback.set_repeat(RepeatMode::One);
+        playback.play_list(tracks(&["a"]), 0);
+        push_event(&log, OutputEvent::Failed("bad".into()));
+        playback.tick();
+        assert_eq!(calls(&log), ["start a.mp3", "start a.mp3"]);
+        // With one item and repeat, skipping comes back to it, but only once per event.
+        assert_eq!(playback.status(), Status::Playing);
+    }
+
+    #[test]
+    fn events_while_stopped_are_ignored() {
+        let (mut playback, log) = playback();
+        playback.play_list(tracks(&["a", "b"]), 0);
+        playback.stop();
+        push_event(&log, OutputEvent::Finished);
+        playback.tick();
+        assert_eq!(playback.current().unwrap().title, "A");
+        assert_eq!(calls(&log), ["start a.mp3", "stop"]);
+    }
+
+    #[test]
+    fn volume_is_clamped_squared_and_muted() {
+        let (mut playback, log) = playback();
+        playback.set_volume(0.5);
+        assert!((log.lock().unwrap().volume - 0.25).abs() < 1e-6);
+        playback.set_volume(3.0);
+        assert!((playback.volume() - 1.0).abs() < 1e-6);
+        playback.set_volume(f32::NAN);
+        assert!(
+            (playback.volume() - 1.0).abs() < 1e-6,
+            "invalid values are ignored"
+        );
+        playback.set_muted(true);
+        assert!(playback.muted());
+        assert!(log.lock().unwrap().volume.abs() < 1e-6);
+        playback.set_muted(false);
+        assert!((log.lock().unwrap().volume - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn seeking_and_jumping() {
+        let (mut playback, log) = playback();
+        playback.seek(Duration::from_secs(5));
+        playback.play_list(tracks(&["a", "b", "c"]), 0);
+        playback.seek(Duration::from_secs(42));
+        playback.jump_ahead(1);
+        assert_eq!(playback.current().unwrap().title, "C");
+        assert_eq!(calls(&log), ["start a.mp3", "seek 42", "start c.mp3"]);
+    }
+
+    #[test]
+    fn shuffle_is_passed_to_the_queue() {
+        let (mut playback, _log) = playback();
+        playback.set_shuffle(true);
+        playback.play_list(tracks(&["a", "b", "c", "d"]), 2);
+        assert!(playback.shuffle());
+        assert_eq!(playback.current().unwrap().title, "C");
+        assert_eq!(playback.queue().upcoming().count(), 3);
+    }
+
+    #[test]
+    fn without_a_device_nothing_starts_and_the_listener_is_told_once() {
+        let (mut output, log) = FakeOutput::with_log();
+        output.available = false;
+        let mut playback = Playback::new(Box::new(output), Rng::new(1));
+        assert!(!playback.has_output());
+        playback.play_list(tracks(&["a"]), 0);
+        playback.toggle();
+        assert_eq!(playback.status(), Status::Stopped);
+        assert_eq!(playback.take_notices().len(), 1);
+        assert!(calls(&log).is_empty());
+    }
+}

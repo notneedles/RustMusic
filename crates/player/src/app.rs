@@ -1,0 +1,711 @@
+//! The application: its state, what happens on each frame, and the layout of the window.
+//! The pages are drawn in [`crate::pages`], the player bar and the queue in [`crate::bar`].
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use eframe::egui::{self, Key, Modifiers, TextureHandle};
+use rustmusic_core::grouping::SearchResult;
+use rustmusic_core::library::{TAG_CACHE_CAPACITY, TagCache};
+use rustmusic_core::models::{Album, Artist, Track};
+
+use crate::audio::Repaint;
+use crate::covers::CoverCache;
+use crate::folder_picker::{FolderPicker, PickerOutcome};
+use crate::loader::{LoadedLibrary, Loader, LoaderEvent};
+use crate::playback::{AudioOutput, Playback};
+use crate::queue::Rng;
+use crate::settings::{AppPaths, Settings, Theme};
+use crate::theme;
+use crate::views::{self, TrackSort};
+
+/// How long a notice stays on screen, in seconds.
+const NOTICE_SECONDS: f64 = 6.0;
+/// How often the window redraws while music plays (for the position).
+const PLAYING_REPAINT: Duration = Duration::from_millis(250);
+
+/// The icon of the program, shown on the welcome screen and as the window icon.
+pub const ICON_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
+
+/// How the application is set up.
+pub struct AppOptions {
+    pub paths: AppPaths,
+    pub output: Box<dyn AudioOutput>,
+    /// Use this music folder instead of the one in the settings (the self-test).
+    pub music_folder: Option<PathBuf>,
+    /// Where the folder chooser opens when no folder is chosen yet.
+    pub picker_start: Option<PathBuf>,
+    /// When false, nothing is ever looked up online, whatever the settings say (tests).
+    pub online_allowed: bool,
+    /// Seed of the shuffle order (tests); from the clock when `None`.
+    pub shuffle_seed: Option<u64>,
+}
+
+impl AppOptions {
+    /// The options of the real program.
+    pub fn new(output: Box<dyn AudioOutput>) -> Self {
+        Self {
+            paths: AppPaths::system(),
+            output,
+            music_folder: None,
+            picker_start: None,
+            online_allowed: true,
+            shuffle_seed: None,
+        }
+    }
+}
+
+/// The page shown in the main area.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Page {
+    Albums,
+    Artists,
+    Tracks,
+    Settings,
+    /// An album, by id.
+    Album(String),
+    /// An artist, by id.
+    Artist(String),
+}
+
+impl Page {
+    /// Whether search results replace this page while the search box has text.
+    pub fn is_list(&self) -> bool {
+        matches!(self, Self::Albums | Self::Artists | Self::Tracks)
+    }
+}
+
+/// A list a track can be played from; the rest of it is queued.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ListId {
+    /// The tracks table, in its current order.
+    AllTracks,
+    Album(String),
+    /// Every track of an artist: their albums, then their tracks without an album.
+    Artist(String),
+    /// An artist's tracks without an album.
+    ArtistLoose(String),
+    /// The tracks found by the search.
+    Search,
+}
+
+/// The library with lookups by id.
+pub struct LibraryView {
+    pub loaded: LoadedLibrary,
+    albums: HashMap<String, usize>,
+    artists: HashMap<String, usize>,
+}
+
+impl LibraryView {
+    pub fn new(loaded: LoadedLibrary) -> Self {
+        let albums = loaded
+            .library
+            .albums
+            .iter()
+            .enumerate()
+            .map(|(index, album)| (album.id.clone(), index))
+            .collect();
+        let artists = loaded
+            .library
+            .artists
+            .iter()
+            .enumerate()
+            .map(|(index, artist)| (artist.id.clone(), index))
+            .collect();
+        Self {
+            loaded,
+            albums,
+            artists,
+        }
+    }
+
+    pub fn album(&self, id: &str) -> Option<&Album> {
+        self.loaded.library.albums.get(*self.albums.get(id)?)
+    }
+
+    pub fn artist(&self, id: &str) -> Option<&Artist> {
+        self.loaded.library.artists.get(*self.artists.get(id)?)
+    }
+
+    /// The artist entry with this name (compared without case), if any.
+    pub fn artist_named(&self, name: &str) -> Option<&Artist> {
+        let key = rustmusic_core::grouping::artist_key(name);
+        self.loaded
+            .library
+            .artists
+            .iter()
+            .find(|artist| rustmusic_core::grouping::artist_key(&artist.name) == key)
+    }
+
+    pub fn tracks(&self) -> &[Track] {
+        &self.loaded.library.tracks
+    }
+}
+
+/// A short message shown for a few seconds.
+pub struct Notice {
+    pub text: String,
+    pub since: f64,
+}
+
+/// The whole application state.
+pub struct PlayerApp {
+    pub(crate) ctx: egui::Context,
+    pub(crate) paths: AppPaths,
+    pub(crate) settings: Settings,
+    pub(crate) online_allowed: bool,
+    pub(crate) picker_start: Option<PathBuf>,
+    pub(crate) tags: Arc<TagCache>,
+    pub(crate) loader: Option<Loader>,
+    pub(crate) progress: Option<(usize, usize)>,
+    pub(crate) library: Option<Arc<LibraryView>>,
+    pub(crate) welcome_message: Option<String>,
+    pub(crate) page: Page,
+    pub(crate) history: Vec<Page>,
+    pub(crate) search: String,
+    pub(crate) search_cache: Option<(String, Arc<SearchResult>)>,
+    pub(crate) track_sort: TrackSort,
+    pub(crate) sorted: Option<(TrackSort, Arc<Vec<usize>>)>,
+    pub(crate) selection: Option<(ListId, usize)>,
+    pub(crate) covers: CoverCache,
+    pub(crate) playback: Playback,
+    pub(crate) picker: Option<FolderPicker>,
+    pub(crate) notices: Vec<Notice>,
+    pub(crate) show_queue: bool,
+    pub(crate) show_skipped: bool,
+    pub(crate) icon: Option<TextureHandle>,
+    pub(crate) focus_search: bool,
+    pub(crate) seek_drag: Option<f32>,
+    pub(crate) enter_pressed: bool,
+}
+
+impl PlayerApp {
+    /// Builds the application on `ctx`: reads the settings, applies the theme and starts
+    /// scanning the music folder if one is chosen.
+    pub fn new(ctx: &egui::Context, options: AppOptions) -> Self {
+        let (mut settings, warning) = match &options.paths.settings_file {
+            Some(path) => Settings::load(path),
+            None => (Settings::default(), None),
+        };
+        if let Some(folder) = options.music_folder {
+            settings.music_folder = Some(folder);
+        }
+        theme::apply(ctx, settings.theme);
+
+        let repaint_ctx = ctx.clone();
+        let repaint: Repaint = Arc::new(move || repaint_ctx.request_repaint());
+        let rng = options.shuffle_seed.map_or_else(Rng::from_time, Rng::new);
+        let mut playback = Playback::new(options.output, rng);
+        playback.set_volume(settings.volume);
+        playback.set_muted(settings.muted);
+        playback.set_shuffle(settings.shuffle);
+        playback.set_repeat(settings.repeat);
+
+        let mut app = Self {
+            ctx: ctx.clone(),
+            paths: options.paths,
+            covers: CoverCache::new(settings.online && options.online_allowed, repaint),
+            settings,
+            online_allowed: options.online_allowed,
+            picker_start: options.picker_start,
+            tags: Arc::new(TagCache::new(TAG_CACHE_CAPACITY)),
+            loader: None,
+            progress: None,
+            library: None,
+            welcome_message: None,
+            page: Page::Albums,
+            history: Vec::new(),
+            search: String::new(),
+            search_cache: None,
+            track_sort: TrackSort::default(),
+            sorted: None,
+            selection: None,
+            playback,
+            picker: None,
+            notices: Vec::new(),
+            show_queue: false,
+            show_skipped: false,
+            icon: load_icon(ctx),
+            focus_search: false,
+            seek_drag: None,
+            enter_pressed: false,
+        };
+        if let Some(warning) = warning {
+            app.notify(warning);
+        }
+        if app.settings.music_folder.is_some() {
+            app.start_scan(true);
+        }
+        app
+    }
+
+    // ----- Accessors, mostly for tests -----
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    pub fn playback(&self) -> &Playback {
+        &self.playback
+    }
+
+    pub fn page(&self) -> &Page {
+        &self.page
+    }
+
+    /// The loaded library, if any.
+    pub fn library(&self) -> Option<&LoadedLibrary> {
+        self.library.as_deref().map(|view| &view.loaded)
+    }
+
+    /// Whether a scan is running.
+    pub fn is_scanning(&self) -> bool {
+        self.loader.is_some()
+    }
+
+    /// Number of covers still being looked for.
+    pub fn covers_pending(&self) -> usize {
+        self.covers.pending()
+    }
+
+    /// Number of cover textures held.
+    pub fn cover_textures(&self) -> usize {
+        self.covers.textures()
+    }
+
+    pub fn is_picker_open(&self) -> bool {
+        self.picker.is_some()
+    }
+
+    /// How the tracks table is sorted.
+    pub fn track_sort(&self) -> TrackSort {
+        self.track_sort
+    }
+
+    pub fn search_text(&self) -> &str {
+        &self.search
+    }
+
+    /// The notices on screen.
+    pub fn notices(&self) -> Vec<String> {
+        self.notices
+            .iter()
+            .map(|notice| notice.text.clone())
+            .collect()
+    }
+
+    /// Shows or hides the queue panel.
+    pub fn set_queue_visible(&mut self, visible: bool) {
+        self.show_queue = visible;
+    }
+
+    /// Opens a page.
+    pub fn open(&mut self, page: Page) {
+        if page != self.page {
+            let previous = std::mem::replace(&mut self.page, page);
+            self.history.push(previous);
+            self.selection = None;
+        }
+    }
+
+    /// Opens one of the main pages (from the sidebar), forgetting the history.
+    pub fn open_root(&mut self, page: Page) {
+        self.page = page;
+        self.history.clear();
+        self.selection = None;
+    }
+
+    pub fn back(&mut self) {
+        if let Some(page) = self.history.pop() {
+            self.page = page;
+            self.selection = None;
+        }
+    }
+
+    pub fn notify(&mut self, text: impl Into<String>) {
+        let since = self.ctx.input(|i| i.time);
+        self.notices.push(Notice {
+            text: text.into(),
+            since,
+        });
+    }
+
+    // ----- Settings -----
+
+    fn save_settings(&mut self) {
+        if let Some(path) = &self.paths.settings_file
+            && let Err(error) = self.settings.save(path)
+        {
+            log::warn!("cannot save the settings to {}: {error}", path.display());
+        }
+    }
+
+    pub fn set_theme(&mut self, theme: Theme) {
+        if self.settings.theme != theme {
+            self.settings.theme = theme;
+            theme::apply(&self.ctx, theme);
+            self.save_settings();
+        }
+    }
+
+    pub fn set_online(&mut self, online: bool) {
+        if self.settings.online != online {
+            self.settings.online = online;
+            self.covers.set_online(online && self.online_allowed);
+            self.save_settings();
+        }
+    }
+
+    pub(crate) fn set_volume(&mut self, volume: f32) {
+        self.playback.set_volume(volume);
+        self.settings.volume = self.playback.volume();
+    }
+
+    /// Saves the volume once the listener lets go of the slider.
+    pub(crate) fn commit_volume(&mut self) {
+        self.save_settings();
+    }
+
+    pub(crate) fn toggle_mute(&mut self) {
+        let muted = !self.playback.muted();
+        self.playback.set_muted(muted);
+        self.settings.muted = muted;
+        self.save_settings();
+    }
+
+    pub(crate) fn toggle_shuffle(&mut self) {
+        let shuffle = !self.playback.shuffle();
+        self.playback.set_shuffle(shuffle);
+        self.settings.shuffle = shuffle;
+        self.save_settings();
+    }
+
+    pub(crate) fn cycle_repeat(&mut self) {
+        let repeat = self.playback.repeat().cycled();
+        self.playback.set_repeat(repeat);
+        self.settings.repeat = repeat;
+        self.save_settings();
+    }
+
+    // ----- Library -----
+
+    /// Opens the folder chooser.
+    pub fn choose_folder(&mut self) {
+        let start = self
+            .settings
+            .music_folder
+            .clone()
+            .or_else(|| self.picker_start.clone());
+        self.picker = Some(FolderPicker::new(&self.ctx, start.as_deref()));
+    }
+
+    /// Makes `folder` the music folder and scans it.
+    pub fn set_music_folder(&mut self, folder: PathBuf) {
+        self.settings.music_folder = Some(folder);
+        self.save_settings();
+        self.library = None;
+        self.search_cache = None;
+        self.sorted = None;
+        self.welcome_message = None;
+        self.tags = Arc::new(TagCache::new(TAG_CACHE_CAPACITY));
+        self.open_root(Page::Albums);
+        self.start_scan(true);
+    }
+
+    /// Scans the music folder again; unchanged files are not read again.
+    pub fn rescan(&mut self) {
+        if self.settings.music_folder.is_some() && self.loader.is_none() {
+            self.start_scan(false);
+        }
+    }
+
+    fn start_scan(&mut self, show_cached: bool) {
+        let Some(folder) = self.settings.music_folder.clone() else {
+            return;
+        };
+        let repaint_ctx = self.ctx.clone();
+        self.progress = None;
+        self.loader = Some(Loader::start(
+            folder,
+            self.paths.cache_file.clone(),
+            Arc::clone(&self.tags),
+            show_cached,
+            Arc::new(move || repaint_ctx.request_repaint()),
+        ));
+    }
+
+    fn set_library(&mut self, loaded: LoadedLibrary) {
+        let view = Arc::new(LibraryView::new(loaded));
+        // A page about an album or artist that is gone goes back to the albums.
+        let missing = match &self.page {
+            Page::Album(id) => view.album(id).is_none(),
+            Page::Artist(id) => view.artist(id).is_none(),
+            _ => false,
+        };
+        if missing {
+            self.open_root(Page::Albums);
+        }
+        self.history.retain(|page| match page {
+            Page::Album(id) => view.album(id).is_some(),
+            Page::Artist(id) => view.artist(id).is_some(),
+            _ => true,
+        });
+        self.library = Some(view);
+        self.search_cache = None;
+        self.sorted = None;
+        self.selection = None;
+    }
+
+    fn handle_loader(&mut self) {
+        let Some(loader) = &self.loader else {
+            return;
+        };
+        for event in loader.poll() {
+            match event {
+                LoaderEvent::Cached(loaded) => {
+                    if self.library.is_none() {
+                        self.set_library(loaded);
+                    }
+                }
+                LoaderEvent::Progress { done, total } => self.progress = Some((done, total)),
+                LoaderEvent::Finished(loaded) => {
+                    self.set_library(loaded);
+                    self.progress = None;
+                    self.loader = None;
+                    return;
+                }
+                LoaderEvent::Failed(message) => {
+                    self.library = None;
+                    self.progress = None;
+                    self.loader = None;
+                    self.open_root(Page::Albums);
+                    self.welcome_message = Some(format!("{message} Choose it again."));
+                    return;
+                }
+            }
+        }
+    }
+
+    /// The search result for the current text, computed once per text.
+    pub(crate) fn search_result(&mut self) -> Option<Arc<SearchResult>> {
+        let library = self.library.as_ref()?;
+        let query = views::clean_query(&self.search);
+        if query.is_empty() {
+            return None;
+        }
+        if let Some((cached, result)) = &self.search_cache
+            && *cached == query
+        {
+            return Some(Arc::clone(result));
+        }
+        let result = Arc::new(library.loaded.library.search(&query));
+        self.search_cache = Some((query, Arc::clone(&result)));
+        Some(result)
+    }
+
+    /// The tracks table order, computed once per sort and library.
+    pub(crate) fn sorted_tracks(&mut self) -> Arc<Vec<usize>> {
+        if let Some((sort, order)) = &self.sorted
+            && *sort == self.track_sort
+        {
+            return Arc::clone(order);
+        }
+        let order = Arc::new(
+            self.library
+                .as_ref()
+                .map(|library| views::sorted_indices(library.tracks(), self.track_sort))
+                .unwrap_or_default(),
+        );
+        self.sorted = Some((self.track_sort, Arc::clone(&order)));
+        order
+    }
+
+    /// The tracks of a list, in the order shown.
+    pub(crate) fn list_tracks(&mut self, list: &ListId) -> Vec<Track> {
+        let Some(library) = self.library.clone() else {
+            return Vec::new();
+        };
+        match list {
+            ListId::AllTracks => self
+                .sorted_tracks()
+                .iter()
+                .filter_map(|&index| library.tracks().get(index).cloned())
+                .collect(),
+            ListId::Album(id) => library
+                .album(id)
+                .map(|album| album.tracks.clone())
+                .unwrap_or_default(),
+            ListId::Artist(id) => library
+                .artist(id)
+                .map(|artist| {
+                    artist
+                        .albums
+                        .iter()
+                        .flat_map(|album| album.tracks.iter().cloned())
+                        .chain(artist.loose_tracks.iter().cloned())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            ListId::ArtistLoose(id) => library
+                .artist(id)
+                .map(|artist| artist.loose_tracks.clone())
+                .unwrap_or_default(),
+            ListId::Search => self
+                .search_result()
+                .map(|result| result.tracks.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Plays the track at `index` of `list` and queues the rest of the list.
+    pub fn play_from(&mut self, list: &ListId, index: usize) {
+        let tracks = self.list_tracks(list);
+        if tracks.is_empty() {
+            return;
+        }
+        self.playback.play_list(tracks, index);
+        self.selection = Some((list.clone(), index));
+    }
+
+    pub(crate) fn select(&mut self, list: &ListId, index: usize) {
+        self.selection = Some((list.clone(), index));
+    }
+
+    pub(crate) fn is_selected(&self, list: &ListId, index: usize) -> bool {
+        self.selection
+            .as_ref()
+            .is_some_and(|(selected, at)| selected == list && *at == index)
+    }
+
+    // ----- Frame -----
+
+    /// Everything that is not drawing: background results, playback, keyboard shortcuts.
+    fn before_frame(&mut self, ctx: &egui::Context) {
+        self.handle_loader();
+        self.covers.poll(ctx);
+        self.playback.tick();
+        for notice in self.playback.take_notices() {
+            self.notify(notice);
+        }
+        let now = ctx.input(|i| i.time);
+        self.notices
+            .retain(|notice| now - notice.since < NOTICE_SECONDS);
+        if !self.notices.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+        if self.playback.is_playing() {
+            ctx.request_repaint_after(PLAYING_REPAINT);
+        }
+
+        self.enter_pressed = false;
+        if self.picker.is_some() {
+            return;
+        }
+        let typing = ctx.text_edit_focused();
+        let has_selection = self.selection.is_some();
+        let (space, find, enter, escape) = ctx.input_mut(|input| {
+            (
+                !typing && input.consume_key(Modifiers::NONE, Key::Space),
+                input.consume_key(Modifiers::COMMAND, Key::F),
+                !typing && has_selection && input.consume_key(Modifiers::NONE, Key::Enter),
+                !typing && input.consume_key(Modifiers::NONE, Key::Escape),
+            )
+        });
+        if space {
+            self.playback.toggle();
+        }
+        if find && self.library.is_some() {
+            self.focus_search = true;
+        }
+        if escape {
+            self.back();
+        }
+        self.enter_pressed = enter;
+    }
+
+    /// Plays the selected track when Enter was pressed.
+    fn after_frame(&mut self) {
+        if self.enter_pressed
+            && let Some((list, index)) = self.selection.clone()
+        {
+            self.play_from(&list, index);
+        }
+        self.enter_pressed = false;
+    }
+
+    /// Draws one frame of the application into `ui` (the whole window).
+    pub fn draw(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.before_frame(&ctx);
+
+        if self.library.is_none() && self.loader.is_none() {
+            self.welcome(ui);
+        } else {
+            self.player_bar(ui);
+            self.sidebar(ui);
+            if self.show_queue {
+                self.queue_panel(ui);
+            }
+            self.main_area(ui);
+        }
+
+        if let Some(picker) = &mut self.picker {
+            match picker.show(&ctx) {
+                PickerOutcome::Open => {}
+                PickerOutcome::Cancelled => self.picker = None,
+                PickerOutcome::Chosen(folder) => {
+                    self.picker = None;
+                    self.set_music_folder(folder);
+                }
+            }
+        }
+        self.skipped_window(&ctx);
+        self.notices_overlay(&ctx);
+        self.after_frame();
+    }
+
+    /// Stops playback and background work (the window is closing).
+    pub fn shutdown(&mut self) {
+        self.playback.shutdown();
+        if let Some(loader) = self.loader.take() {
+            loader.cancel();
+        }
+        self.save_settings();
+    }
+}
+
+impl eframe::App for PlayerApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
+    }
+
+    fn on_exit(&mut self) {
+        self.shutdown();
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        crate::theme::Palette::of(self.settings.theme)
+            .background
+            .to_normalized_gamma_f32()
+    }
+}
+
+/// The icon as a texture, for the welcome screen and the sidebar.
+fn load_icon(ctx: &egui::Context) -> Option<TextureHandle> {
+    let image = image::load_from_memory(ICON_PNG)
+        .inspect_err(|error| log::warn!("cannot decode the icon: {error}"))
+        .ok()?
+        .to_rgba8();
+    let size = [image.width() as usize, image.height() as usize];
+    let image = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
+    Some(ctx.load_texture("icon", image, egui::TextureOptions::LINEAR))
+}
+
+/// The icon in the form the window wants.
+pub fn window_icon() -> Option<egui::IconData> {
+    eframe::icon_data::from_png_bytes(ICON_PNG)
+        .inspect_err(|error| log::warn!("cannot decode the window icon: {error}"))
+        .ok()
+}

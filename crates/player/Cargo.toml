@@ -1,0 +1,50 @@
+[package]
+name = "rustmusic"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Desktop music player: shows the albums of a music folder and plays them"
+readme = "../../README.md"
+build = "build.rs"
+publish = false
+keywords = ["music", "music-player", "music-library", "egui", "audio"]
+categories = ["multimedia::audio", "gui"]
+
+[lib]
+name = "rustmusic_player"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rustmusic"
+path = "src/main.rs"
+
+[dependencies]
+rustmusic-core.workspace = true
+directories.workspace = true
+dunce.workspace = true
+eframe.workspace = true
+env_logger.workspace = true
+image = { workspace = true, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+log.workspace = true
+lofty.workspace = true
+rodio = { workspace = true, features = ["playback", "symphonia-all"] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "time"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true
+
+[dev-dependencies]
+egui_kittest = { workspace = true, features = ["eframe", "wgpu"] }
+egui_system_font_provider.workspace = true
+
+[lints.clippy]
+expect_used = "deny"
+indexing_slicing = "deny"
+panic = "deny"
+unwrap_used = "deny"

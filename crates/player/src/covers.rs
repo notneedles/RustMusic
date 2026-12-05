@@ -1,0 +1,422 @@
+//! Cover images, loaded lazily off the window's thread and kept as textures in a bounded cache.
+//!
+//! The sources are the server's: the picture embedded in the file, then an image file next to
+//! it, then (when online extras are on) the Cover Art Archive, found through MusicBrainz. Only
+//! bytes that are recognisably JPEG, PNG, GIF, WebP or BMP are decoded and shown. Requests are
+//! served newest first, so the covers on screen come before those scrolled past.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+
+use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions, load::SizedTexture};
+use rustmusic_core::config::{DEFAULT_COVERART_URL, DEFAULT_MUSICBRAINZ_URL, parse_base_url};
+use rustmusic_core::covers::{embedded_cover, folder_cover, sniff_image_type};
+use rustmusic_core::online::OnlineClient;
+
+use crate::audio::Repaint;
+
+/// Side of the square textures, in pixels.
+pub const COVER_PIXELS: u32 = 320;
+/// Most textures kept at once (about 400 KB each).
+pub const MAX_TEXTURES: usize = 160;
+/// Largest image file read from a music folder.
+const MAX_FILE_BYTES: u64 = 30 * 1024 * 1024;
+/// Threads looking for local covers.
+const LOCAL_WORKERS: usize = 2;
+
+/// What is needed to find a cover.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoverRequest {
+    /// Identifies the cover in the cache (an album or track id).
+    pub key: String,
+    /// The audio file whose cover is wanted.
+    pub file: PathBuf,
+    /// Album artist (or artist) and album name, for the online lookup.
+    pub artist: Option<String>,
+    pub album: Option<String>,
+}
+
+/// The state of one cover.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Cover {
+    Ready(SizedTexture),
+    Loading,
+    Missing,
+}
+
+enum Slot {
+    Loading,
+    Ready { texture: TextureHandle, used: u64 },
+    Missing,
+}
+
+/// A stack of requests shared by worker threads; the newest request is served first.
+struct Jobs {
+    pending: Mutex<Vec<CoverRequest>>,
+    wake: Condvar,
+    closed: AtomicBool,
+}
+
+impl Jobs {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            pending: Mutex::new(Vec::new()),
+            wake: Condvar::new(),
+            closed: AtomicBool::new(false),
+        })
+    }
+
+    fn push(&self, request: CoverRequest) {
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(request);
+        self.wake.notify_one();
+    }
+
+    /// The newest request, waiting for one; `None` once closed.
+    fn pop(&self) -> Option<CoverRequest> {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if self.closed.load(Ordering::Relaxed) {
+                return None;
+            }
+            if let Some(request) = pending.pop() {
+                return Some(request);
+            }
+            pending = self
+                .wake
+                .wait(pending)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn close(&self) {
+        self.closed.store(true, Ordering::Relaxed);
+        self.wake.notify_all();
+    }
+}
+
+type Found = (String, Option<ColorImage>);
+
+/// The cover cache of the window.
+pub struct CoverCache {
+    slots: HashMap<String, Slot>,
+    clock: u64,
+    local: Arc<Jobs>,
+    online_jobs: Arc<Jobs>,
+    results: Receiver<Found>,
+    online: Arc<AtomicBool>,
+}
+
+impl CoverCache {
+    /// Starts the worker threads. `online` says whether the Cover Art Archive may be asked.
+    pub fn new(online: bool, repaint: Repaint) -> Self {
+        let (sender, results) = mpsc::channel();
+        let local = Jobs::new();
+        let online_jobs = Jobs::new();
+        let online_flag = Arc::new(AtomicBool::new(online));
+        for index in 0..LOCAL_WORKERS {
+            let worker = LocalWorker {
+                jobs: Arc::clone(&local),
+                online_jobs: Arc::clone(&online_jobs),
+                online: Arc::clone(&online_flag),
+                sender: sender.clone(),
+                repaint: Arc::clone(&repaint),
+            };
+            let spawned = std::thread::Builder::new()
+                .name(format!("rustmusic-covers-{index}"))
+                .spawn(move || worker.run());
+            if let Err(error) = spawned {
+                log::error!("cannot start a cover thread: {error}");
+            }
+        }
+        let worker = OnlineWorker {
+            jobs: Arc::clone(&online_jobs),
+            online: Arc::clone(&online_flag),
+            sender,
+            repaint,
+        };
+        let spawned = std::thread::Builder::new()
+            .name("rustmusic-online-covers".to_owned())
+            .spawn(move || worker.run());
+        if let Err(error) = spawned {
+            log::error!("cannot start the online cover thread: {error}");
+        }
+        Self {
+            slots: HashMap::new(),
+            clock: 0,
+            local,
+            online_jobs,
+            results,
+            online: online_flag,
+        }
+    }
+
+    /// Turns the online lookups on or off. Turning them on retries the covers not found.
+    pub fn set_online(&mut self, online: bool) {
+        self.online.store(online, Ordering::Relaxed);
+        if online {
+            self.slots.retain(|_, slot| !matches!(slot, Slot::Missing));
+        }
+    }
+
+    /// The cover for `key`; when it is not known yet, `request` is called and the cover is
+    /// looked for in the background.
+    pub fn get(&mut self, key: &str, request: impl FnOnce() -> CoverRequest) -> Cover {
+        self.clock += 1;
+        match self.slots.get_mut(key) {
+            Some(Slot::Ready { texture, used }) => {
+                *used = self.clock;
+                Cover::Ready(SizedTexture::from_handle(texture))
+            }
+            Some(Slot::Loading) => Cover::Loading,
+            Some(Slot::Missing) => Cover::Missing,
+            None => {
+                self.slots.insert(key.to_owned(), Slot::Loading);
+                self.local.push(request());
+                Cover::Loading
+            }
+        }
+    }
+
+    /// Turns finished lookups into textures. Call once per frame.
+    pub fn poll(&mut self, ctx: &egui::Context) {
+        for (key, image) in self.results.try_iter() {
+            // A cover the cache gave up waiting for is not stored again.
+            let Some(slot) = self.slots.get_mut(&key) else {
+                continue;
+            };
+            *slot = match image {
+                Some(image) => Slot::Ready {
+                    texture: ctx.load_texture(
+                        format!("cover:{key}"),
+                        image,
+                        TextureOptions::LINEAR,
+                    ),
+                    used: self.clock,
+                },
+                None => Slot::Missing,
+            };
+        }
+        self.evict();
+    }
+
+    /// Drops the least recently used textures beyond [`MAX_TEXTURES`].
+    fn evict(&mut self) {
+        let mut ready: Vec<(u64, String)> = self
+            .slots
+            .iter()
+            .filter_map(|(key, slot)| match slot {
+                Slot::Ready { used, .. } => Some((*used, key.clone())),
+                _ => None,
+            })
+            .collect();
+        if ready.len() <= MAX_TEXTURES {
+            return;
+        }
+        ready.sort_unstable();
+        let excess = ready.len() - MAX_TEXTURES;
+        for (_, key) in ready.into_iter().take(excess) {
+            self.slots.remove(&key);
+        }
+    }
+
+    /// Number of covers being looked for.
+    pub fn pending(&self) -> usize {
+        self.slots
+            .values()
+            .filter(|slot| matches!(slot, Slot::Loading))
+            .count()
+    }
+
+    /// Number of textures held.
+    pub fn textures(&self) -> usize {
+        self.slots
+            .values()
+            .filter(|slot| matches!(slot, Slot::Ready { .. }))
+            .count()
+    }
+}
+
+impl Drop for CoverCache {
+    fn drop(&mut self) {
+        self.local.close();
+        self.online_jobs.close();
+    }
+}
+
+struct LocalWorker {
+    jobs: Arc<Jobs>,
+    online_jobs: Arc<Jobs>,
+    online: Arc<AtomicBool>,
+    sender: Sender<Found>,
+    repaint: Repaint,
+}
+
+impl LocalWorker {
+    fn run(self) {
+        while let Some(request) = self.jobs.pop() {
+            if let Some(image) = local_cover(&request.file) {
+                self.answer(request.key, Some(image));
+            } else if self.online.load(Ordering::Relaxed)
+                && request.artist.is_some()
+                && request.album.is_some()
+            {
+                self.online_jobs.push(request);
+            } else {
+                self.answer(request.key, None);
+            }
+        }
+    }
+
+    fn answer(&self, key: String, image: Option<ColorImage>) {
+        // The window may be gone; then nobody needs the answer.
+        let _ = self.sender.send((key, image));
+        (self.repaint)();
+    }
+}
+
+struct OnlineWorker {
+    jobs: Arc<Jobs>,
+    online: Arc<AtomicBool>,
+    sender: Sender<Found>,
+    repaint: Repaint,
+}
+
+impl OnlineWorker {
+    fn run(self) {
+        let mut connection: Option<(tokio::runtime::Runtime, OnlineClient)> = None;
+        while let Some(request) = self.jobs.pop() {
+            let mut image = None;
+            if self.online.load(Ordering::Relaxed)
+                && let (Some(artist), Some(album)) = (&request.artist, &request.album)
+            {
+                if connection.is_none() {
+                    connection = connect();
+                }
+                if let Some((runtime, client)) = &connection {
+                    image = runtime
+                        .block_on(client.cover(artist, album))
+                        .and_then(|cover| decode(&cover.bytes));
+                }
+            }
+            let _ = self.sender.send((request.key, image));
+            (self.repaint)();
+        }
+    }
+}
+
+/// The runtime and client for the online lookups; nothing is sent until a cover is asked for.
+fn connect() -> Option<(tokio::runtime::Runtime, OnlineClient)> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .inspect_err(|error| log::error!("cannot start the online runtime: {error}"))
+        .ok()?;
+    let musicbrainz = parse_base_url(DEFAULT_MUSICBRAINZ_URL).ok()?;
+    let coverart = parse_base_url(DEFAULT_COVERART_URL).ok()?;
+    let client = OnlineClient::new(musicbrainz, coverart)
+        .inspect_err(|error| log::error!("cannot create the online client: {error}"))
+        .ok()?;
+    Some((runtime, client))
+}
+
+/// The embedded picture of `file`, or else the image file next to it, decoded.
+pub fn local_cover(file: &Path) -> Option<ColorImage> {
+    if let Some(image) = embedded_cover(file).and_then(|cover| decode(&cover.bytes)) {
+        return Some(image);
+    }
+    let path = folder_cover(file)?;
+    let too_big = std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() > MAX_FILE_BYTES);
+    if too_big {
+        return None;
+    }
+    let bytes = std::fs::read(&path)
+        .inspect_err(|error| log::debug!("cannot read {}: {error}", path.display()))
+        .ok()?;
+    decode(&bytes)
+}
+
+/// Decodes image bytes into a square texture image, if they are a recognised image format.
+pub fn decode(bytes: &[u8]) -> Option<ColorImage> {
+    sniff_image_type(bytes)?;
+    let image = image::load_from_memory(bytes)
+        .inspect_err(|error| log::debug!("cannot decode a cover: {error}"))
+        .ok()?;
+    let square = image
+        .resize_to_fill(
+            COVER_PIXELS,
+            COVER_PIXELS,
+            image::imageops::FilterType::Triangle,
+        )
+        .to_rgba8();
+    let size = [square.width() as usize, square.height() as usize];
+    Some(ColorImage::from_rgba_unmultiplied(size, square.as_raw()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::ImageFormat;
+
+    #[test]
+    fn only_real_images_are_decoded() {
+        let png = crate::fixture::cover_bytes(100.0, 0, 50, ImageFormat::Png).unwrap();
+        let image = decode(&png).unwrap();
+        assert_eq!(image.resolution(), [COVER_PIXELS as usize; 2]);
+        assert!(decode(b"<svg xmlns='http://www.w3.org/2000/svg'/>").is_none());
+        assert!(decode(b"\x89PNG\r\n\x1a\nbut broken").is_none());
+        assert!(decode(b"").is_none());
+    }
+
+    #[test]
+    fn local_covers_come_from_the_tags_or_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::fixture::write_library(dir.path(), false).unwrap();
+        let embedded = dir.path().join("The Velvet Hours/Midnight Avenue/01.wav");
+        let folder = dir.path().join("Aurora Fields/Northern Lights/02.wav");
+        let jpeg = dir.path().join("Compilations/Blue Monday Sessions/03.wav");
+        let none = dir.path().join("Neon Bloom/Electric Garden/01.wav");
+        assert!(local_cover(&embedded).is_some());
+        assert!(local_cover(&folder).is_some());
+        assert!(local_cover(&jpeg).is_some());
+        assert!(local_cover(&none).is_none());
+    }
+
+    #[test]
+    fn the_cache_loads_textures_in_the_background() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::fixture::write_library(dir.path(), false).unwrap();
+        let ctx = egui::Context::default();
+        let mut cache = CoverCache::new(false, Arc::new(|| {}));
+        let request = |key: &str, file: &str| CoverRequest {
+            key: key.to_owned(),
+            file: dir.path().join(file),
+            artist: Some("Neon Bloom".to_owned()),
+            album: Some("Electric Garden".to_owned()),
+        };
+        let with = request("with", "Aurora Fields/Northern Lights/01.wav");
+        let without = request("without", "Neon Bloom/Electric Garden/01.wav");
+        assert_eq!(cache.get("with", || with.clone()), Cover::Loading);
+        assert_eq!(cache.get("without", || without.clone()), Cover::Loading);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while cache.pending() > 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            cache.poll(&ctx);
+        }
+        assert!(matches!(
+            cache.get("with", || unreachable!()),
+            Cover::Ready(_)
+        ));
+        assert_eq!(
+            cache.get("without", || unreachable!()),
+            Cover::Missing,
+            "offline"
+        );
+        assert_eq!(cache.textures(), 1);
+    }
+}

@@ -1,0 +1,212 @@
+//! Renders the main screens to PNG files for people to look at (not compared to anything).
+//!
+//! Run with `cargo test -p rustmusic --test screenshots -- --ignored`; the files go to the
+//! folder named by `SCREENSHOT_DIR`, or `target/screenshots`. Rendering needs a wgpu adapter;
+//! a software one (lavapipe) is enough.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Role};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use rustmusic_player::app::{AppOptions, Page, PlayerApp};
+use rustmusic_player::fixture;
+use rustmusic_player::settings::{AppPaths, Settings, Theme};
+use rustmusic_player::testing::FakeOutput;
+
+fn output_folder() -> PathBuf {
+    std::env::var_os("SCREENSHOT_DIR").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/screenshots"),
+        PathBuf::from,
+    )
+}
+
+fn make_harness(
+    paths: &AppPaths,
+    theme: Theme,
+    output: FakeOutput,
+    picker_start: PathBuf,
+) -> Harness<'static, PlayerApp> {
+    let paths = paths.clone();
+    let egui_theme = match theme {
+        Theme::Dark => egui::Theme::Dark,
+        Theme::Light => egui::Theme::Light,
+    };
+    Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .with_pixels_per_point(1.0)
+        .with_theme(egui_theme)
+        .with_max_steps(200)
+        .with_step_dt(1.0 / 30.0)
+        .allow_missing_glyphs()
+        .with_render_cursor(false)
+        .with_context_setup(|ctx| {
+            // The same fallback fonts the real window gets from eframe.
+            ctx.add_font_provider(Arc::new(
+                egui_system_font_provider::SystemFontProvider::new(),
+            ));
+        })
+        .wgpu()
+        .build_eframe(move |cc| {
+            PlayerApp::new(
+                &cc.egui_ctx,
+                AppOptions {
+                    paths,
+                    output: Box::new(output),
+                    music_folder: None,
+                    picker_start: Some(picker_start),
+                    online_allowed: false,
+                    shuffle_seed: Some(3),
+                },
+            )
+        })
+}
+
+fn settle(harness: &mut Harness<'_, PlayerApp>, condition: impl Fn(&PlayerApp) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !(condition(harness.state()) && harness.state().covers_pending() == 0) {
+        assert!(Instant::now() < deadline, "timed out");
+        harness.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Hovering nothing: move the pointer out of the window.
+    harness.hover_at(egui::pos2(1279.0, 400.0));
+    harness.run_ok();
+    harness.step();
+}
+
+fn save(harness: &mut Harness<'_, PlayerApp>, name: &str) {
+    let image = harness.render().expect("render the frame");
+    let folder = output_folder();
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join(format!("{name}.png"));
+    image.save(&path).unwrap();
+    println!("wrote {}", path.display());
+}
+
+fn write_settings(paths: &AppPaths, folder: Option<&Path>, theme: Theme) {
+    Settings {
+        music_folder: folder.map(Path::to_path_buf),
+        // Shown as on; the tests never go online whatever the settings say.
+        online: true,
+        theme,
+        volume: 0.7,
+        ..Settings::default()
+    }
+    .save(paths.settings_file.as_ref().unwrap())
+    .unwrap();
+}
+
+#[test]
+#[ignore = "renders screenshots; run on demand"]
+fn screenshots() {
+    let work = tempfile::tempdir().unwrap();
+    let music = work.path().join("Music");
+    fixture::write_library(&music, true).unwrap();
+
+    // Welcome.
+    let welcome_paths = AppPaths::in_folder(&work.path().join("welcome-config"));
+    write_settings(&welcome_paths, None, Theme::Dark);
+    let (output, _log) = FakeOutput::with_log();
+    let mut harness = make_harness(
+        &welcome_paths,
+        Theme::Dark,
+        output,
+        work.path().to_path_buf(),
+    );
+    settle(&mut harness, |_| true);
+    save(&mut harness, "01-welcome");
+    drop(harness);
+
+    // The library, dark theme.
+    let paths = AppPaths::in_folder(&work.path().join("config"));
+    write_settings(&paths, Some(&music), Theme::Dark);
+    let (output, log) = FakeOutput::with_log();
+    let mut harness = make_harness(&paths, Theme::Dark, output, work.path().to_path_buf());
+    settle(&mut harness, |app| {
+        app.library().is_some() && !app.is_scanning()
+    });
+    save(&mut harness, "02-albums");
+
+    harness
+        .get_by_role_and_label(Role::Button, "Northern Lights")
+        .click();
+    harness.run_ok();
+    settle(&mut harness, |app| matches!(app.page(), Page::Album(_)));
+    save(&mut harness, "03-album");
+
+    harness
+        .get_by_role_and_label(Role::Button, "Artists")
+        .click();
+    settle(&mut harness, |app| app.page() == &Page::Artists);
+    save(&mut harness, "04-artists");
+
+    harness
+        .get_by_role_and_label(Role::Button, "Tracks")
+        .click();
+    settle(&mut harness, |app| app.page() == &Page::Tracks);
+    save(&mut harness, "05-tracks");
+
+    harness.get_by_role(Role::TextInput).click();
+    harness.run_ok();
+    harness.get_by_role(Role::TextInput).type_text("night");
+    settle(&mut harness, |app| app.search_text() == "night");
+    save(&mut harness, "06-search");
+
+    // Playing, with the queue open.
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.key_press(egui::Key::Backspace);
+    harness.run_ok();
+    harness
+        .get_by_role_and_label(Role::Button, "Albums")
+        .click();
+    harness.run_ok();
+    harness
+        .get_by_role_and_label(Role::Button, "Golden Hour")
+        .click();
+    harness.run_ok();
+    harness
+        .get_by_role_and_label(Role::Button, "Play album")
+        .click();
+    harness.run_ok();
+    log.lock().unwrap().position = Duration::from_secs(74);
+    harness
+        .get_by_role_and_label(Role::Button, "Show the queue")
+        .click();
+    settle(&mut harness, |app| app.playback().current().is_some());
+    save(&mut harness, "07-queue-playing");
+
+    harness
+        .get_by_role_and_label(Role::Button, "Hide the queue")
+        .click();
+    harness
+        .get_by_role_and_label(Role::Button, "Settings")
+        .click();
+    settle(&mut harness, |app| app.page() == &Page::Settings);
+    save(&mut harness, "08-settings");
+    drop(harness);
+
+    // The albums in the light theme.
+    let light_paths = AppPaths::in_folder(&work.path().join("light-config"));
+    write_settings(&light_paths, Some(&music), Theme::Light);
+    let (output, _log) = FakeOutput::with_log();
+    let mut harness = make_harness(
+        &light_paths,
+        Theme::Light,
+        output,
+        work.path().to_path_buf(),
+    );
+    settle(&mut harness, |app| {
+        app.library().is_some() && !app.is_scanning()
+    });
+    save(&mut harness, "09-albums-light");
+}
