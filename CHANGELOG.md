@@ -6,6 +6,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 uses version numbers of the form `MAJOR.MINOR.PATCH`. Versions before 3.0.0 were development
 versions without a changelog.
 
+## [5.3.0] - 2026-12-05
+
+The player keeps itself up to date: when the computer is online, it looks for a new version on
+GitHub at start and installs it for the next start. The server, its routes and its answers are
+unchanged.
+
+RustMusic 5.2.0 and earlier cannot update themselves: install 5.3.0 by hand once more, as
+before. From 5.3.0 on, new versions arrive by themselves.
+
+### Added
+
+- **Automatic update**, on by default: a few seconds after a normal start, the player asks
+  GitHub once for the latest release of RustMusic, without slowing the window. When it is
+  newer, the archive for your system is downloaded, checked against the release's
+  `SHA256SUMS.txt` (and GitHub's own checksum of the file) and its listed size, and the new
+  player is put in place of the old one, which is removed at the next start. Only the player
+  is replaced, never `rustmusic-server` or the other files; on macOS the whole application is
+  replaced, under the name and in the place you gave it. Nothing restarts by itself: a small
+  notice says "RustMusic … is installed." with **Restart now** and **Later**. Without a
+  connection, or when GitHub does not answer, nothing is shown except a line in Settings. No
+  account or key is used; GitHub sees the computer's address and the player's version. When
+  the player cannot install the new version itself (a folder it may not write to, an app
+  opened straight from the Downloads folder on macOS, a build for another system), it says
+  that the version is available and offers to open the releases page.
+- **Updates** in Settings: the switch "Update automatically", a line saying where updates are,
+  **Check now** (also with the switch off) and **Restart now**.
+- `rustmusic --update` looks for a new version, installs it, prints one line and exits with
+  status 0 (up to date or updated), 2 (GitHub could not be asked) or 1 (found but not
+  installed), using the same code as the player.
+- `rustmusic --self-test` prints a line saying whether this build can update itself.
+
+The settings file of 5.2.0 is read as it is; automatic updates are on when it has no setting
+for them.
+
 ## [5.2.0] - 2026-12-05
 
 Media keys, an automatic scan of the music folder, a player that remembers its window and its
@@ -412,6 +446,7 @@ albums and artists stay the ones of the 2.x versions, but several answers change
   (`RUSTMUSIC_HOST`) to serve other host names.
 - `GET /` returns a different welcome message and a `version` field.
 
+[5.3.0]: https://github.com/notneedles/RustMusic/releases/tag/5.3.0
 [5.2.0]: https://github.com/notneedles/RustMusic/releases/tag/5.2.0
 [5.1.0]: https://github.com/notneedles/RustMusic/releases/tag/5.1.0
 [5.0.0]: https://github.com/notneedles/RustMusic/releases/tag/5.0.0

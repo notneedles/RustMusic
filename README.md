@@ -4,7 +4,9 @@
 
 RustMusic is a desktop music player for the music files on your computer. You choose a
 folder, and it shows what you added last, your albums, artists and tracks, and plays them. It
-needs no account and no key, and it works offline.
+needs no account and no key, and it works offline. When the computer is online, it looks for
+a new version on GitHub a few seconds after it starts and installs it for the next start (see
+[Updates](#updates); it can be switched off).
 
 For people who want an HTTP interface instead, the download also contains
 `rustmusic-server`, a small local server that serves the same music folder as JSON, images and
@@ -32,6 +34,7 @@ archives.
 - [Using the player](#using-the-player)
 - [Audio formats](#audio-formats)
 - [Covers and online extras](#covers-and-online-extras)
+- [Updates](#updates)
 - [Where the player keeps its files](#where-the-player-keeps-its-files)
 - [Known limits](#known-limits)
 - [The server: rustmusic-server](#the-server-rustmusic-server)
@@ -353,6 +356,10 @@ Where it does not work:
   that says when the folder is checked every 10 minutes instead of being watched.
 - **Online extras**: the switch "Find missing album covers online" (see
   [Covers and online extras](#covers-and-online-extras)).
+- **Updates**: the switch "Update automatically" (on by default), a line saying where updates
+  are (up to date, looking, downloading, installed, or why a new version could not be
+  installed), **Check now**, and **Restart now** once a new version is installed (see
+  [Updates](#updates)).
 - **Appearance**: a dark theme (the default) and a light theme.
 - **About**: the version and the credits.
 
@@ -366,8 +373,8 @@ Where it does not work:
 
 ![The home page on a 1920 × 1080 screen: five large album covers across with the start of the next one, the newest tracks in four columns, and the artists](docs/screenshots/home-1920.png)
 
-The player remembers the folder, the online switch, the automatic scan switch, the theme, the
-volume, mute, shuffle and repeat (in `settings.json`), the size and position of the window and
+The player remembers the folder, the online switch, the automatic scan switch, the automatic
+update switch, the theme, the volume, mute, shuffle and repeat (in `settings.json`), the size and position of the window and
 whether it was maximised (in `window.ron`), and the queue with the current track and the
 position in it (in `queue.json`); see
 [Where the player keeps its files](#where-the-player-keeps-its-files).
@@ -433,8 +440,74 @@ What happens online, and when:
   licences; the cover images belong to their owners.
 
 To turn it off, open **Settings** and switch off "Find missing album covers online". The
-player then makes no network request at all and only shows the covers in your files and
-folders. Turning it on again looks again for the covers that were missing.
+player then makes no network request for covers and only shows the covers in your files and
+folders. Turning it on again looks again for the covers that were missing. (The look for a
+new version is a separate switch; see [Updates](#updates).)
+
+## Updates
+
+RustMusic 5.3.0 and later keep themselves up to date. RustMusic 5.2.0 and earlier cannot do
+this: install 5.3.0 by hand once more, as described in [Download and run](#download-and-run).
+
+**What happens.** A few seconds after the player starts, while you can already use it, it
+asks GitHub once for the latest release of RustMusic. If that release is newer than the
+running player, the player downloads the archive for your system, checks it, and puts the new
+program in place of the old one. Nothing restarts by itself: a small notice says
+"RustMusic 5.4.0 is installed." with **Restart now** and **Later**, and Settings says the same.
+**Restart now** closes the window as usual (the queue and the settings are saved) and starts
+the new version. **Later** hides the notice; the new version starts the next time you open
+RustMusic. Without a connection, or when GitHub does not answer, nothing pops up: Settings
+says that it could not look for a new version, and the player tries again at its next start.
+
+**What is contacted.** Only GitHub: its API (`api.github.com`) for the description of the
+latest release, and GitHub's download host (`release-assets.githubusercontent.com`, where
+`api.github.com` sends downloads) for the files. GitHub sees your computer's IP address and the
+player's name and version (in the User-Agent, `RustMusic/<version>
+( https://github.com/notneedles/RustMusic )`), as for any visit. No account, key or token is
+used, and nothing about your music or your computer is sent. The release is found by the
+repository's number on GitHub, not by its name, so a renamed or moved repository still works
+and another repository that later takes the old name is never used.
+
+**How the download is checked.** A release counts only when it is published (not a draft or a
+pre-release) and its tag is a plain version number such as `5.4.0`. The archive must be the one
+made for your system (`rustmusic-<version>-<system>.zip` or `.tar.gz`), at most 200 MB, and
+exactly the size GitHub lists. Its SHA-256 checksum must be the one written for it in the
+release's own `SHA256SUMS.txt`, and the one GitHub shows for the file when it shows one. Only
+the player is taken out of the archive (on macOS, the whole `RustMusic.app`); an archive with
+anything unusual in it (links, paths that leave the archive, more than 500 MB) is refused. The
+new program must then answer `--version` with the new version before it replaces anything.
+The old program is renamed to `rustmusic.old` (`rustmusic.exe.old` on Windows,
+`<name>.app.old` on macOS) next to it, and removed at the next start. If anything fails, the
+running player stays as it was.
+
+**Switching it off.** Open **Settings** and switch off "Update automatically". The player then
+never looks for a new version by itself. **Check now** in the same section still looks for one
+and installs it when you ask.
+
+**From a terminal.** `rustmusic --update` looks for a new version now, installs it, prints one
+line saying what happened and exits, without opening the window. Its exit status is 0 when the
+player is up to date or was updated, 2 when GitHub could not be asked (offline, rate limit,
+server error), and 1 when a new version was found but could not be installed. (On Windows the
+player is a window program, so its output only shows when redirected, for example
+`rustmusic.exe --update > update.txt`.)
+
+**When it cannot install by itself**, the player says that a new version is available and
+offers a button that opens the [releases page](https://github.com/notneedles/RustMusic/releases/latest)
+in your browser:
+
+- The player's folder cannot be written by your user, for example when it was put in a system
+  folder by an administrator: "5.4.0 is available, but RustMusic cannot write to its folder."
+  The player never asks for administrator rights.
+- On macOS, RustMusic was opened straight from the Downloads folder without being moved (macOS
+  then runs it from a temporary read-only copy): move `RustMusic.app` to the Applications
+  folder, open it from there, and press **Check now**.
+- The player was built for another system than the three published ones (for example built from
+  source for Linux on ARM): it only says that a new version exists.
+
+Only the player is updated: `rustmusic-server`, the README and the other files in the folder
+are left as they are (download the new archive to update them). A player installed through a
+package manager, or started from a folder that belongs to another user, may need to be updated
+the same way it was installed.
 
 ## Where the player keeps its files
 
@@ -488,6 +561,8 @@ closed, for the queue and the window).
 - The floating player is nearly opaque: what scrolls under it shows through only a little,
   without blur.
 - The Linux archive has no menu entry, and on Wayland the window may show a generic icon.
+- Automatic updates replace only the player, never `rustmusic-server`, and only in a folder
+  your user can write to (see [Updates](#updates)).
 
 ## The server: rustmusic-server
 
@@ -521,7 +596,7 @@ run the server must start `rustmusic-server` now (see [CHANGELOG.md](CHANGELOG.m
    .\rustmusic-server.exe      # Windows
    ```
 
-   It logs `RustMusic 5.2.0 listening on http://127.0.0.1:8080` and runs until you stop it
+   It logs `RustMusic 5.3.0 listening on http://127.0.0.1:8080` and runs until you stop it
    (Ctrl+C). That is all: no setting is required.
 3. Ask for the tracks of a music folder:
 
@@ -567,7 +642,7 @@ All routes answer `GET` requests. Lists and errors are JSON with `snake_case` fi
 | Route      | Parameters                                   | Answer |
 | ---------- | -------------------------------------------- | ------ |
 | `/`        | none                                         | Welcome message and version. |
-| `/health`  | none                                         | `{"status": "ok", "version": "5.2.0", "online": true}` |
+| `/health`  | none                                         | `{"status": "ok", "version": "5.3.0", "online": true}` |
 | `/favicon.ico` | none                                     | The RustMusic icon (`image/x-icon`). |
 | `/tracks`  | `path`: folder                               | The tracks of the folder and the files that could not be read. |
 | `/albums`  | `path`: folder                               | The albums of the folder and the files that could not be read. |
@@ -588,10 +663,10 @@ curl http://127.0.0.1:8080/
 ```
 
 ```json
-{ "message": "Welcome to RustMusic 5.2.0", "version": "5.2.0" }
+{ "message": "Welcome to RustMusic 5.3.0", "version": "5.3.0" }
 ```
 
-`/health` answers `{"status": "ok", "version": "5.2.0", "online": true}`, where `online` says
+`/health` answers `{"status": "ok", "version": "5.3.0", "online": true}`, where `online` says
 whether the online extras are turned on. It never contacts anything.
 
 `/favicon.ico` answers the RustMusic icon, so a browser tab pointed at the server shows it. It
@@ -882,7 +957,7 @@ Two things can use the internet, and only when they are asked for: step 3 of `/c
 - **To whom.** Search requests go to the MusicBrainz web service (`musicbrainz.org`); cover
   images come from the Cover Art Archive (`coverartarchive.org`, which redirects to the
   Internet Archive where the images are stored). Neither needs a key or an account. Every
-  request carries the User-Agent `RustMusic/5.2.0 ( https://github.com/notneedles/RustMusic )`,
+  request carries the User-Agent `RustMusic/5.3.0 ( https://github.com/notneedles/RustMusic )`,
   as MusicBrainz asks.
 - **One request per second.** MusicBrainz asks every application to send at most one request
   per second, and blocks addresses that send more. The server sends at most one MusicBrainz
@@ -993,6 +1068,21 @@ The tests need no internet access and no real music file:
 - `crates/player/tests/hidden.rs` drives the player without any window or drawing, as when
   the window is minimised or hidden: the next track starts when one ends, media keys work, the
   system's media panel is told what plays and the queue is saved.
+- `crates/player/tests/update.rs` runs a copy of the built player with `--update` against a
+  fake GitHub (wiremock), whose releases hold a small stand-in for the new version
+  (`rustmusic-update-test-program`, which answers `rustmusic 9.9.9`): a newer release replaces
+  the copy; the same or an older version, drafts, pre-releases and other tags change nothing;
+  a wrong checksum or digest, a wrong size, a damaged archive or a program that gives the wrong
+  version are refused and leave the copy as it was; a rate limit, a server error or no server
+  give exit status 2; a folder that cannot be written is reported. The player only reads its
+  test variables (`RUSTMUSIC_UPDATE_API`, `RUSTMUSIC_UPDATE_PRETEND_VERSION`,
+  `RUSTMUSIC_UPDATE_TOKEN`) when built with the `update-test-hooks` feature, which the
+  published programs never are, so this test needs it:
+
+  ```sh
+  cargo test --locked -p rustmusic --features update-test-hooks --test update
+  ```
+
 - `crates/player/tests/rtl.rs` checks the layout of Hebrew and Arabic names with real fonts.
   It only runs on Linux and needs the Noto fonts (`sudo apt install fonts-noto-core`); without
   them it fails rather than skipping.
@@ -1009,7 +1099,7 @@ The tests need no internet access and no real music file:
 The player has a self-test that opens the real window on a small generated library, visits
 the pages, draws frames and exits with status 0 when everything worked. It also prints one
 line saying whether the system's media controls were set up (and through which interface, or
-why not):
+why not), and one saying whether this build can update itself (it never goes online):
 
 ```sh
 cargo run -p rustmusic -- --self-test
@@ -1034,7 +1124,8 @@ SCREENSHOT_DIR=$PWD/screenshots cargo test --locked -p rustmusic --test screensh
 GitHub Actions:
 
 - `.github/workflows/ci.yml` runs on Linux for every push and pull request: formatting,
-  clippy, the tests, a check that the server pulls in no window or sound crate, the media
+  clippy (also with the `update-test-hooks` feature), the tests, the update test against a
+  fake GitHub, a check that the server pulls in no window, sound or update crate, the media
   controls test on a private D-Bus session bus, and the player's self-test under Xvfb (with a
   session bus, so that its media controls are set up). A second job renders the screenshots and keeps them as the
   `screenshots` artifact.
@@ -1051,10 +1142,20 @@ GitHub Actions:
     `assets/icon.png`, and an ad-hoc signature), the smoke test and the self-test of the
     bundled player.
 
+  On each system the update test against a fake GitHub runs with the other tests (on Windows
+  it shows that a running `rustmusic.exe` is replaced), and the shipped player is run with
+  `--update` and `RUSTMUSIC_UPDATE_API` set to a closed local port: since published programs
+  ignore that variable, it must ask the real GitHub over HTTPS and say that it is up to date
+  (or, when the runner is rate-limited, that it could not check). A separate job, which the
+  publishing does not wait for, builds the player with the test feature on each system, tells
+  it that it is version 0.0.1 and lets it update a copy of itself (on macOS inside a made-up
+  `Check.app` bundle) from the latest real release, then checks that the copy now is that
+  release.
+
   The smoke test starts `rustmusic-server` with no configuration except
   `RUSTMUSIC_ONLINE=false` and a free port; it must answer `/health` with the right version,
   refuse a foreign `Host` and list an empty folder. Each archive's contents are listed in the
-  log and checked. Pushing a tag that is exactly the workspace version (for example `5.2.0`)
+  log and checked. Pushing a tag that is exactly the workspace version (for example `5.3.0`)
   also creates the GitHub release with the three archives, `SHA256SUMS.txt` and that version's
   section of `CHANGELOG.md` as notes, or adds the files to the release if it already exists.
   Starting the workflow by hand is a dry run that only keeps the archives as workflow
