@@ -1122,6 +1122,10 @@ impl PlayerApp {
         };
         let hovered = response.hovered() || more.hovered();
         let painter = ui.painter();
+        // The row keeps its hover fill while the pointer is on its button or its menu is open.
+        if !selected && !response.hovered() && (more.hovered() || menu_open) {
+            painter.rect_filled(rect, CornerRadius::same(8), palette.hover);
+        }
 
         // Hairlines start where the text starts (after the number or the cover).
         let cover_rect = Rect::from_min_size(

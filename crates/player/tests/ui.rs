@@ -475,6 +475,14 @@ fn home_shows_what_was_added_last_first() {
         Some("Taxi Lights")
     );
 
+    // The artists shelf is further down: scrolled to the end, it clears the floating player.
+    for _ in 0..6 {
+        button(&harness, "Show all artists").scroll_down();
+        harness.run_ok();
+    }
+    let artist = button(&harness, "The Velvet Hours").rect();
+    let player_top = 800.0 - rustmusic_player::bar::PILL_SPACE;
+    assert!(artist.bottom() < player_top, "{artist:?}");
     // An artist opens their page; the headings open the full pages.
     button(&harness, "The Velvet Hours").click();
     harness.run_ok();
@@ -485,6 +493,10 @@ fn home_shows_what_was_added_last_first() {
     assert_eq!(harness.state().page(), &Page::Tracks);
     button(&harness, "Back").click();
     harness.run_ok();
+    for _ in 0..6 {
+        button(&harness, "Show all tracks").scroll_up();
+        harness.run_ok();
+    }
     button(&harness, "Show all recently added albums").click();
     harness.run_ok();
     assert_eq!(harness.state().page(), &Page::RecentlyAdded);
