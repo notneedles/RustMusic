@@ -138,6 +138,19 @@ pub fn album_header(width: f32) -> AlbumHeader {
     }
 }
 
+/// How much further out a row's rounded fill (hover, selection) reaches than the hairlines
+/// between rows, on each side: the line sits inside the fill.
+pub const ROW_FILL_OUTSET: f32 = 8.0;
+
+/// Where the hairline under a row runs, from `left` to `right` (the row's fill), starting
+/// `inset` after the left end (where the text starts) but never closer than
+/// [`ROW_FILL_OUTSET`] to either end.
+pub fn hairline_span(left: f32, right: f32, inset: f32) -> (f32, f32) {
+    let start = left + inset.max(ROW_FILL_OUTSET);
+    let end = (right - ROW_FILL_OUTSET).max(start);
+    (start, end)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,5 +248,18 @@ mod tests {
         // Just above the breakpoint the text still has room for the two buttons.
         let edge = album_header(ALBUM_STACK_BELOW);
         assert!(edge.text_width >= 300.0, "{edge:?}");
+    }
+
+    #[test]
+    fn row_fills_reach_further_out_than_the_hairlines() {
+        assert!((ROW_FILL_OUTSET - 8.0).abs() < f32::EPSILON);
+        // A line across the whole row starts and ends 8 points inside the fill.
+        assert_eq!(hairline_span(100.0, 900.0, 0.0), (108.0, 892.0));
+        // A line that starts after a cover or a number keeps its start.
+        assert_eq!(hairline_span(100.0, 900.0, 60.0), (160.0, 892.0));
+        assert_eq!(hairline_span(100.0, 900.0, 5.0), (108.0, 892.0));
+        // A row too narrow for a line gets none.
+        let (start, end) = hairline_span(0.0, 10.0, 20.0);
+        assert!(end <= start);
     }
 }

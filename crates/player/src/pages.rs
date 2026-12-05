@@ -954,8 +954,10 @@ impl PlayerApp {
                 let width = ui.available_width();
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let (line, _) = ui.allocate_exact_size(vec2(width, 1.0), Sense::hover());
+                // Like the lines under the rows: inside the rows' fills.
+                let (start, end) = layout::hairline_span(line.left(), line.right(), 0.0);
                 ui.painter().hline(
-                    line.x_range(),
+                    start..=end,
                     line.center().y,
                     Stroke::new(1.0, palette.separator),
                 );
@@ -1230,15 +1232,7 @@ impl PlayerApp {
             RowKind::Compact { hairline } => (cover_rect.right() + 12.0 - rect.left(), hairline),
         };
         if hairline && !hovered && !selected && !menu_open {
-            if kind == RowKind::Album {
-                painter.hline(
-                    rect.x_range(),
-                    rect.bottom() - 0.5,
-                    Stroke::new(1.0, palette.separator),
-                );
-            } else {
-                widgets::row_hairline(painter, rect, hairline_inset, &palette);
-            }
+            widgets::row_hairline(painter, rect, hairline_inset, &palette);
         }
 
         // The "more" button is always shown; brighter under the pointer or on its row.
@@ -1491,8 +1485,10 @@ impl PlayerApp {
                 self.track_sort = self.track_sort.clicked(column);
             }
         }
+        // Like the lines under the rows: inside the rows' fills.
+        let (start, end) = layout::hairline_span(header.left(), header.right(), 0.0);
         ui.painter().hline(
-            header.x_range(),
+            start..=end,
             header.bottom() - 0.5,
             Stroke::new(1.0, palette.separator),
         );

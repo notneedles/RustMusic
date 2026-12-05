@@ -525,10 +525,12 @@ pub fn row(ui: &mut Ui, height: f32, label: &str, selected: bool) -> (Rect, Resp
     (rect, response)
 }
 
-/// A hairline under a row, inset from the left.
+/// A hairline under a row, starting `inset` from the left (where the text starts), and always
+/// [`crate::layout::ROW_FILL_OUTSET`] inside the row's rounded fill at both ends.
 pub fn row_hairline(painter: &Painter, rect: Rect, inset: f32, palette: &Palette) {
+    let (start, end) = crate::layout::hairline_span(rect.left(), rect.right(), inset);
     painter.hline(
-        (rect.left() + inset)..=(rect.right() - 8.0),
+        start..=end,
         rect.bottom() - 0.5,
         Stroke::new(1.0, palette.separator),
     );

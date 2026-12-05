@@ -33,6 +33,8 @@ use rustmusic_player::update::{CannotInstall, Outcome, RestartPlan, Version};
 const NORMAL: egui::Vec2 = egui::vec2(1280.0, 800.0);
 const LARGE: egui::Vec2 = egui::vec2(1920.0, 1080.0);
 const SMALL: egui::Vec2 = egui::vec2(900.0, 600.0);
+/// A narrow, tall window.
+const TALL: egui::Vec2 = egui::vec2(900.0, 1000.0);
 
 fn output_folder() -> PathBuf {
     std::env::var_os("SCREENSHOT_DIR").map_or_else(
@@ -47,14 +49,26 @@ fn make_harness(
     output: FakeOutput,
     picker_start: PathBuf,
 ) -> Harness<'static, PlayerApp> {
+    make_harness_at(paths, theme, output, picker_start, NORMAL, 1.0)
+}
+
+/// A harness with a window of `size` points, drawn at `pixels_per_point`.
+fn make_harness_at(
+    paths: &AppPaths,
+    theme: Theme,
+    output: FakeOutput,
+    picker_start: PathBuf,
+    size: egui::Vec2,
+    pixels_per_point: f32,
+) -> Harness<'static, PlayerApp> {
     let paths = paths.clone();
     let egui_theme = match theme {
         Theme::Dark => egui::Theme::Dark,
         Theme::Light => egui::Theme::Light,
     };
     Harness::builder()
-        .with_size(NORMAL)
-        .with_pixels_per_point(1.0)
+        .with_size(size)
+        .with_pixels_per_point(pixels_per_point)
         .with_theme(egui_theme)
         .with_max_steps(200)
         .with_step_dt(1.0 / 30.0)
@@ -281,6 +295,49 @@ fn screenshots() {
     click(&mut harness, "Show the queue");
     settle(&mut harness, |_| true);
     save(&mut harness, "32-album-queue-small");
+
+    // A narrow, tall window, as a window put beside another on a screen.
+    resize(&mut harness, TALL);
+    click(&mut harness, "Hide the queue");
+    click(&mut harness, "Albums");
+    settle(&mut harness, |app| app.page() == &Page::Albums);
+    save(&mut harness, "33-albums-tall");
+    drop(harness);
+
+    // The top of an album's track list at twice the pixels, the first row current and
+    // selected, the second under the pointer: the rows' fills reach further out than the
+    // lines between them.
+    let zoom_paths = AppPaths::in_folder(&work.path().join("zoom-config"));
+    write_settings(&zoom_paths, Some(&music), Theme::Dark);
+    let (output, _log) = FakeOutput::with_log();
+    let mut harness = make_harness_at(
+        &zoom_paths,
+        Theme::Dark,
+        output,
+        work.path().to_path_buf(),
+        egui::vec2(1000.0, 640.0),
+        2.0,
+    );
+    settle(&mut harness, |app| {
+        app.library().is_some() && !app.is_scanning()
+    });
+    click(&mut harness, "Albums");
+    click(&mut harness, "Northern Lights");
+    settle(&mut harness, |app| matches!(app.page(), Page::Album(_)));
+    harness
+        .get_by_role_and_label(Role::Button, "Polar Night")
+        .scroll_to_me();
+    harness.run_ok();
+    click(&mut harness, "Polar Night");
+    harness.key_press(egui::Key::Enter);
+    harness.run_ok();
+    settle(&mut harness, |app| app.playback().current().is_some());
+    let second = harness
+        .get_by_role_and_label(Role::Button, "Glass Harbour")
+        .rect();
+    harness.hover_at(second.center());
+    harness.run_ok();
+    save(&mut harness, "40-album-rows-2x");
     drop(harness);
 
     // The light theme, while playing.
