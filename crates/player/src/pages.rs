@@ -417,16 +417,19 @@ impl PlayerApp {
                     egui::TextEdit::singleline(&mut self.search)
                         .id(Id::unique("search"))
                         .hint_text("Search")
-                        .frame(egui::Frame::NONE)
-                        .desired_width(ui.available_width())
-                        .min_size(vec2(0.0, 32.0))
-                        // Inter's line box sits high; a top margin centres the letters.
-                        .margin(Margin {
+                        // The text is centred vertically in the space inside this margin.
+                        // Inter's letters sit high in their line box, so a top margin moves
+                        // that space down until the letters are centred on the field and the
+                        // magnifier. (With a custom frame, `TextEdit::margin` is ignored: the
+                        // margin belongs to the frame.)
+                        .frame(egui::Frame::NONE.inner_margin(Margin {
                             left: 4,
                             right: 4,
-                            top: 8,
+                            top: 14,
                             bottom: 0,
-                        }),
+                        }))
+                        .desired_width(ui.available_width())
+                        .min_size(vec2(0.0, 32.0)),
                 );
                 if self.focus_search {
                     search.request_focus();
