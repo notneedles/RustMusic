@@ -417,15 +417,14 @@ impl PlayerApp {
                     egui::TextEdit::singleline(&mut self.search)
                         .id(Id::unique("search"))
                         .hint_text("Search")
-                        // The text is centred vertically in the space inside this margin.
-                        // Inter's letters sit high in their line box, so a top margin moves
-                        // that space down until the letters are centred on the field and the
-                        // magnifier. (With a custom frame, `TextEdit::margin` is ignored: the
-                        // margin belongs to the frame.)
+                        // The text sits at the top of the space inside this margin, so the top
+                        // margin centres its letters on the field and the magnifier (measured
+                        // on the screenshots). With a custom frame, `TextEdit::margin` is
+                        // ignored: the margin belongs to the frame.
                         .frame(egui::Frame::NONE.inner_margin(Margin {
                             left: 4,
                             right: 4,
-                            top: 14,
+                            top: 7,
                             bottom: 0,
                         }))
                         .desired_width(ui.available_width())
