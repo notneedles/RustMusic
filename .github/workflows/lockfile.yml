@@ -1,0 +1,37 @@
+name: Lockfile (temporary)
+
+# Temporary: adds the entries of new dependencies to Cargo.lock without upgrading anything else,
+# and keeps the result as an artifact.
+on:
+  push:
+    branches: [next]
+    paths: [Cargo.toml, "crates/*/Cargo.toml", .github/workflows/lockfile.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  lock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Resolve the new dependencies into the existing lockfile
+        run: |
+          cp Cargo.lock "$RUNNER_TEMP/Cargo.lock.before"
+          cargo tree --workspace --target all -e all > /dev/null
+          diff -u "$RUNNER_TEMP/Cargo.lock.before" Cargo.lock || true
+          cargo tree --locked -p rustmusic --target all -e normal -i souvlaki
+          cargo tree --locked -p rustmusic --target all -e normal -i notify
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cargo-lock
+          path: Cargo.lock
+          if-no-files-found: error
+          retention-days: 3

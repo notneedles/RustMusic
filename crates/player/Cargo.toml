@@ -25,20 +25,30 @@ path = "src/main.rs"
 rustmusic-core.workspace = true
 directories.workspace = true
 dunce.workspace = true
-eframe.workspace = true
+eframe = { workspace = true, features = ["persistence"] }
 env_logger.workspace = true
 image = { workspace = true, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 log.workspace = true
 lofty.workspace = true
+notify.workspace = true
 rodio = { workspace = true, features = ["playback", "symphonia-all"] }
 serde.workspace = true
 serde_json.workspace = true
+souvlaki.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "time"] }
 unicode-bidi.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+raw-window-handle.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
+
+# The media controls on Linux and the BSDs use MPRIS over D-Bus (pure Rust, no libdbus).
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+zbus.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
 winresource.workspace = true
