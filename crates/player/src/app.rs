@@ -14,8 +14,9 @@ use rustmusic_core::models::{Album, Artist, Track};
 
 use crate::audio::Repaint;
 use crate::cover_store::CoverStore;
-use crate::covers::CoverCache;
+use crate::covers::{AddressQuery, CoverCache};
 use crate::discord::covers::{self as discord_covers, CoverAddresses, Known};
+use crate::discord::hold::Hold;
 use crate::discord::{Activity, LOGO_URL, Presence, PresenceStatus};
 use crate::folder_picker::{FolderPicker, PickerOutcome};
 use crate::loader::{LoadedLibrary, Loader, LoaderEvent};
@@ -290,6 +291,15 @@ impl LibraryView {
     }
 }
 
+/// The track playing now, as Discord is to be told about it.
+struct PlayingForDiscord {
+    /// The track's ID.
+    track: String,
+    /// The key its cover's address is remembered under, when it can be looked up.
+    cover_key: Option<String>,
+    activity: Activity,
+}
+
 /// A short message shown for a few seconds.
 pub struct Notice {
     pub text: String,
@@ -358,6 +368,10 @@ pub struct PlayerApp {
     pub(crate) discord_asked: Option<Option<Activity>>,
     /// A status shown instead of the connection's (tests and screenshots).
     pub(crate) discord_status_shown: Option<PresenceStatus>,
+    /// The first activity of a track waits a moment for its cover.
+    pub(crate) discord_hold: Hold,
+    /// The cover asked about for the track playing now.
+    pub(crate) discord_cover_key: Option<String>,
     /// Looking for new versions and installing them.
     pub(crate) updates: Updates,
 }
@@ -463,6 +477,8 @@ impl PlayerApp {
             discord_covers,
             discord_asked: None,
             discord_status_shown: None,
+            discord_hold: Hold::default(),
+            discord_cover_key: None,
             updates: Updates::new(options.updates_allowed, Instant::now()),
         };
         if let Some(warning) = warning {
@@ -1146,7 +1162,7 @@ impl PlayerApp {
         self.playback.tick();
         // Shown (with the time they appear) on the next frame drawn.
         self.pending_notices.extend(self.playback.take_notices());
-        self.update_discord();
+        self.update_discord(ctx);
         let repaint = self.repaint();
         if let Some(wait) = self
             .updates
@@ -1162,17 +1178,50 @@ impl PlayerApp {
 
     /// Tells Discord what plays, when it changed (a new track, a pause, a seek, the cover's
     /// address arriving): the Discord thread paces and sends it.
-    fn update_discord(&mut self) {
+    fn update_discord(&mut self, ctx: &egui::Context) {
         let now = std::time::SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
         for (key, answer) in self.covers.take_addresses() {
             self.discord_covers.record(&key, answer, now);
         }
-        let wanted = if self.settings.discord_presence {
+        let playing = if self.settings.discord_presence {
             self.discord_activity_now(now)
         } else {
             None
+        };
+        // Questions about covers of tracks no longer playing are dropped before they are asked.
+        let cover_key = playing
+            .as_ref()
+            .and_then(|playing| playing.cover_key.clone());
+        if cover_key != self.discord_cover_key {
+            for dropped in self.covers.drop_addresses_except(cover_key.as_deref()) {
+                self.discord_covers.forget(&dropped);
+            }
+            self.discord_cover_key = cover_key;
+        }
+        let wanted = match playing {
+            None => {
+                self.discord_hold.clear();
+                None
+            }
+            Some(playing) => {
+                // The first activity of a track waits a moment for its cover.
+                let looking_up = playing
+                    .cover_key
+                    .as_deref()
+                    .is_some_and(|key| self.discord_covers.is_waiting(key));
+                if !self
+                    .discord_hold
+                    .allows(&playing.track, looking_up, Instant::now())
+                {
+                    if let Some(wait) = self.discord_hold.remaining(Instant::now()) {
+                        ctx.request_repaint_after(wait);
+                    }
+                    return;
+                }
+                Some(playing.activity)
+            }
         };
         let changed = match &self.discord_asked {
             None => true,
@@ -1188,9 +1237,10 @@ impl PlayerApp {
     }
 
     /// The activity for the track playing now (`None` when nothing plays), at `now` (Unix time
-    /// in seconds). The cover's address is asked for once per album when covers may be looked
-    /// up online; until it is known, the logo is shown.
-    fn discord_activity_now(&mut self, now: u64) -> Option<Activity> {
+    /// in seconds). The address of its album's cover is asked for once (per album, or per
+    /// track without an album) when covers may be looked up online; until it is known, the
+    /// logo is shown.
+    fn discord_activity_now(&mut self, now: u64) -> Option<PlayingForDiscord> {
         if !self.playback.is_playing() {
             return None;
         }
@@ -1206,29 +1256,53 @@ impl PlayerApp {
             .filter(|duration| !duration.is_zero())
             .map(|duration| start + duration.as_secs_f64().round() as i64);
         let artist = track.artist.clone().or_else(|| track.album_artist.clone());
+        let album = track.album.clone().filter(|album| !album.trim().is_empty());
+        let album_artist = track
+            .album_artist
+            .clone()
+            .or_else(|| track.artist.clone())
+            .unwrap_or_default();
+        let cover_key = match (&album, &artist) {
+            (Some(album), _) if !album_artist.trim().is_empty() => {
+                Some(discord_covers::key(&album_artist, album))
+            }
+            (None, Some(artist)) => Some(discord_covers::track_key(artist, &track.title)),
+            _ => None,
+        };
         let mut image = LOGO_URL.to_owned();
-        let album_artist = track.album_artist.as_deref().or(track.artist.as_deref());
-        if let (Some(album_artist), Some(album)) = (album_artist, track.album.as_deref()) {
-            let key = discord_covers::key(album_artist, album);
-            match self.discord_covers.get(&key, now) {
+        if let Some(key) = &cover_key {
+            match self.discord_covers.get(key, now) {
                 Known::Address(address) => image = address,
                 Known::None => {}
                 Known::Unknown => {
                     if self.settings.online
                         && self.online_allowed
-                        && self.discord_covers.should_ask(&key, Instant::now())
+                        && self.discord_covers.should_ask(key, Instant::now())
                     {
-                        self.covers.find_address(&key, album_artist, album);
+                        self.covers.find_address(
+                            key,
+                            AddressQuery {
+                                album_artist,
+                                album: album.clone(),
+                                artist: artist.clone().unwrap_or_default(),
+                                title: track.title.clone(),
+                            },
+                        );
                     }
                 }
             }
         }
-        Some(Activity {
-            title: track.title,
-            artist,
-            start: Some(start),
-            end,
-            image,
+        Some(PlayingForDiscord {
+            track: track.id.clone(),
+            cover_key,
+            activity: Activity {
+                title: track.title,
+                artist,
+                start: Some(start),
+                end,
+                album,
+                image,
+            },
         })
     }
 

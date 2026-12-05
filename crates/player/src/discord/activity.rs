@@ -2,8 +2,6 @@
 
 use serde_json::{Value, json};
 
-/// The text shown when the pointer is over the picture of the activity.
-pub const LARGE_TEXT: &str = "RustMusic";
 /// Shortest and longest text Discord accepts for the details, the state and the picture's
 /// text, counted in UTF-16 units to be safe (Discord's documentation gives 2 and 128
 /// characters).
@@ -23,6 +21,8 @@ pub struct Activity {
     /// seconds), and when it ends; Discord draws the progress bar from the two.
     pub start: Option<i64>,
     pub end: Option<i64>,
+    /// The album's title, shown on the picture and under the artist; nothing when unknown.
+    pub album: Option<String>,
     /// The picture's web address: the album's cover, or the logo.
     pub image: String,
 }
@@ -38,6 +38,7 @@ impl Activity {
         };
         self.title == other.title
             && self.artist == other.artist
+            && self.album == other.album
             && self.image == other.image
             && close(self.start, other.start)
             && close(self.end, other.end)
@@ -90,9 +91,6 @@ fn activity_json(activity: &Activity) -> Value {
     let mut value = json!({
         "type": LISTENING,
         "details": fit(&activity.title).unwrap_or_else(|| "Unknown title".to_owned()),
-        "assets": {
-            "large_text": LARGE_TEXT,
-        },
     });
     let Some(map) = value.as_object_mut() else {
         return value;
@@ -107,14 +105,19 @@ fn activity_json(activity: &Activity) -> Value {
         }
         map.insert("timestamps".to_owned(), timestamps);
     }
-    if !activity.image.is_empty()
-        && activity.image.len() <= MAX_IMAGE
-        && let Some(assets) = map.get_mut("assets").and_then(Value::as_object_mut)
-    {
+    let mut assets = serde_json::Map::new();
+    if !activity.image.is_empty() && activity.image.len() <= MAX_IMAGE {
         assets.insert(
             "large_image".to_owned(),
             Value::String(activity.image.clone()),
         );
+    }
+    // The album's title: Discord shows it on the cover and under the artist.
+    if let Some(album) = activity.album.as_deref().and_then(fit) {
+        assets.insert("large_text".to_owned(), Value::String(album));
+    }
+    if !assets.is_empty() {
+        map.insert("assets".to_owned(), Value::Object(assets));
     }
     value
 }
@@ -129,6 +132,7 @@ mod tests {
             artist: Some("Aurora Fields".to_owned()),
             start: Some(1_800_000_000),
             end: Some(1_800_000_187),
+            album: Some("Northern Lights".to_owned()),
             image: "https://coverartarchive.org/release-group/x/front-500".to_owned(),
         }
     }
@@ -162,7 +166,7 @@ mod tests {
                         "timestamps": { "start": 1_800_000_000_i64, "end": 1_800_000_187_i64 },
                         "assets": {
                             "large_image": "https://coverartarchive.org/release-group/x/front-500",
-                            "large_text": "RustMusic"
+                            "large_text": "Northern Lights"
                         }
                     }
                 }
@@ -240,5 +244,51 @@ mod tests {
         let mut c = playing();
         c.title = "Glass Harbour".to_owned();
         assert!(!a.same_as(&c));
+    }
+
+    #[test]
+    fn the_album_title_is_the_text_of_the_cover_and_nothing_else_is() {
+        // Without an album title: no text at all (no third line, no hover text).
+        let without = Activity {
+            album: None,
+            ..playing()
+        };
+        let sent = parse(&set_activity(1, Some(&without), "1"));
+        let assets = &sent["args"]["activity"]["assets"];
+        assert!(assets.get("large_text").is_none(), "{assets}");
+        assert!(assets.get("large_image").is_some());
+        assert!(!sent.to_string().contains("RustMusic"), "{sent}");
+        // A one-character album title is made long enough for Discord.
+        let short = Activity {
+            album: Some("X".to_owned()),
+            ..playing()
+        };
+        let sent = parse(&set_activity(1, Some(&short), "1"));
+        assert_eq!(
+            sent["args"]["activity"]["assets"]["large_text"],
+            "X\u{200b}"
+        );
+        // A long one is cut like the other texts.
+        let long = Activity {
+            album: Some("Album ".repeat(40)),
+            ..playing()
+        };
+        let sent = parse(&set_activity(1, Some(&long), "1"));
+        let text = sent["args"]["activity"]["assets"]["large_text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(
+            text.encode_utf16().count() <= 128 && text.ends_with('…'),
+            "{text}"
+        );
+        // Neither picture nor text: no assets at all.
+        let bare = Activity {
+            album: None,
+            image: String::new(),
+            ..playing()
+        };
+        let sent = parse(&set_activity(1, Some(&bare), "1"));
+        assert!(sent["args"]["activity"].get("assets").is_none());
     }
 }

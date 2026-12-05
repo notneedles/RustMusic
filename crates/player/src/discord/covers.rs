@@ -1,12 +1,14 @@
 //! The web address of each album's cover for Discord, remembered in the cache folder so that
-//! each album is asked about once: the Cover Art Archive's address, or "none" (which is asked
-//! again after 30 days).
+//! each album is asked about once: the Cover Art Archive's address (and how it was found), or
+//! "none" (which is asked again after 30 days).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+
+use rustmusic_core::online::{CoverAddress, FoundBy};
 
 use crate::settings::write_atomically;
 
@@ -19,6 +21,9 @@ pub const NONE_EXPIRES: u64 = 30 * 24 * 60 * 60;
 const RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
 /// Most albums remembered.
 const MAX_ENTRIES: usize = 10_000;
+/// The rules the answers were found with: 2 since 5.4.1 (every matching release group, then
+/// the recording's). A "none" found with older rules is asked again.
+const RULES: u32 = 2;
 
 /// What is known about one album.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +39,16 @@ struct Entry {
     address: Option<String>,
     /// When it was learnt (Unix time in seconds).
     checked: u64,
+    /// The rules it was found with (missing in the files of 5.4.0: 1).
+    #[serde(default = "first_rules")]
+    rules: u32,
+    /// How the address was found: `album` or `recording`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    found_by: Option<String>,
+}
+
+fn first_rules() -> u32 {
+    1
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -48,6 +63,8 @@ pub struct CoverAddresses {
     file: Option<PathBuf>,
     albums: HashMap<String, Entry>,
     asked: HashMap<String, Instant>,
+    /// The questions whose answer is still expected.
+    waiting: HashSet<String>,
 }
 
 /// The key of an album.
@@ -56,6 +73,15 @@ pub fn key(artist: &str, album: &str) -> String {
         "{}\u{1f}{}",
         artist.trim().to_lowercase(),
         album.trim().to_lowercase()
+    )
+}
+
+/// The key of a track without an album (its cover is looked up through the recording).
+pub fn track_key(artist: &str, title: &str) -> String {
+    format!(
+        "{}\u{1f}track\u{1f}{}",
+        artist.trim().to_lowercase(),
+        title.trim().to_lowercase()
     )
 }
 
@@ -72,10 +98,12 @@ impl CoverAddresses {
             file,
             albums,
             asked: HashMap::new(),
+            waiting: HashSet::new(),
         }
     }
 
-    /// What is known about the album `key` at `now` (Unix time in seconds).
+    /// What is known about the album `key` at `now` (Unix time in seconds). A "none" found with
+    /// older rules counts as unknown.
     pub fn get(&self, key: &str, now: u64) -> Known {
         match self.albums.get(key) {
             Some(Entry {
@@ -85,13 +113,15 @@ impl CoverAddresses {
             Some(Entry {
                 address: None,
                 checked,
-            }) if now.saturating_sub(*checked) < NONE_EXPIRES => Known::None,
+                rules,
+                ..
+            }) if *rules >= RULES && now.saturating_sub(*checked) < NONE_EXPIRES => Known::None,
             _ => Known::Unknown,
         }
     }
 
     /// Whether to ask about the album `key` now: not while an earlier question waits for its
-    /// answer (or, when it got none, for a while).
+    /// answer (or, when it got none, for a while). Asking makes it wait for its answer.
     pub fn should_ask(&mut self, key: &str, now: Instant) -> bool {
         if self
             .asked
@@ -101,12 +131,25 @@ impl CoverAddresses {
             return false;
         }
         self.asked.insert(key.to_owned(), now);
+        self.waiting.insert(key.to_owned());
         true
     }
 
+    /// Whether the answer about `key` is still expected.
+    pub fn is_waiting(&self, key: &str) -> bool {
+        self.waiting.contains(key)
+    }
+
+    /// The question about `key` was dropped before it was asked: it may be asked again later.
+    pub fn forget(&mut self, key: &str) {
+        self.waiting.remove(key);
+        self.asked.remove(key);
+    }
+
     /// The answer about `key`: `Ok` is remembered (and saved), `Err` (no answer) is not.
-    pub fn record(&mut self, key: &str, answer: Result<Option<String>, ()>, now: u64) {
-        let Ok(address) = answer else {
+    pub fn record(&mut self, key: &str, answer: Result<Option<CoverAddress>, ()>, now: u64) {
+        self.waiting.remove(key);
+        let Ok(found) = answer else {
             return;
         };
         self.asked.remove(key);
@@ -122,11 +165,20 @@ impl CoverAddresses {
                 self.albums.remove(&old);
             }
         }
+        let found_by = found.as_ref().map(|found| {
+            match found.found_by {
+                FoundBy::Album => "album",
+                FoundBy::Recording => "recording",
+            }
+            .to_owned()
+        });
         self.albums.insert(
             key.to_owned(),
             Entry {
-                address,
+                address: found.map(|found| found.url),
                 checked: now,
+                rules: RULES,
+                found_by,
             },
         );
         self.save();
@@ -156,6 +208,13 @@ mod tests {
 
     const NOW: u64 = 1_800_000_000;
 
+    fn found(url: &str) -> CoverAddress {
+        CoverAddress {
+            url: url.to_owned(),
+            found_by: FoundBy::Album,
+        }
+    }
+
     #[test]
     fn answers_are_remembered_on_disk() {
         let dir = tempfile::tempdir().unwrap();
@@ -164,7 +223,7 @@ mod tests {
         let album = key(" Aurora Fields", "Northern LIGHTS ");
         assert_eq!(album, key("aurora fields", "northern lights"));
         assert_eq!(covers.get(&album, NOW), Known::Unknown);
-        covers.record(&album, Ok(Some("https://x/front-500".to_owned())), NOW);
+        covers.record(&album, Ok(Some(found("https://x/front-500"))), NOW);
         assert_eq!(
             covers.get(&album, NOW),
             Known::Address("https://x/front-500".to_owned())
@@ -208,5 +267,64 @@ mod tests {
         std::fs::write(&file, b"{ not json").unwrap();
         let covers = CoverAddresses::load(Some(file));
         assert_eq!(covers.get(&key("A", "B"), NOW), Known::Unknown);
+    }
+
+    #[test]
+    fn a_none_of_5_4_0_is_asked_again_and_the_source_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE);
+        let album = key("Laylow", "Intense");
+        let found_earlier = key("Aurora Fields", "Northern Lights");
+        // The file as 5.4.0 wrote it: no rules, no source.
+        std::fs::write(
+            &file,
+            format!(
+                r#"{{"albums": {{"{}": {{"address": null, "checked": {NOW}}},
+                   "{}": {{"address": "https://x/front-500", "checked": {NOW}}}}}}}"#,
+                album.replace('\u{1f}', "\\u001f"),
+                found_earlier.replace('\u{1f}', "\\u001f")
+            ),
+        )
+        .unwrap();
+        let mut covers = CoverAddresses::load(Some(file.clone()));
+        assert_eq!(covers.get(&album, NOW), Known::Unknown, "asked again");
+        assert_eq!(
+            covers.get(&found_earlier, NOW),
+            Known::Address("https://x/front-500".to_owned()),
+            "an address found earlier stays"
+        );
+        covers.record(
+            &album,
+            Ok(Some(CoverAddress {
+                url: "https://y/front-500".to_owned(),
+                found_by: FoundBy::Recording,
+            })),
+            NOW,
+        );
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.contains(r#""found_by":"recording""#), "{saved}");
+        assert!(saved.contains(r#""rules":2"#), "{saved}");
+        // A "none" found with the new rules is believed.
+        let other = key("Lena Marlowe", "Paper Boats");
+        covers.record(&other, Ok(None), NOW);
+        assert_eq!(
+            CoverAddresses::load(Some(file)).get(&other, NOW),
+            Known::None
+        );
+    }
+
+    #[test]
+    fn a_question_waits_for_its_answer_and_a_dropped_one_may_be_asked_again() {
+        let mut covers = CoverAddresses::load(None);
+        let album = key("A", "B");
+        let t = Instant::now();
+        assert!(!covers.is_waiting(&album));
+        assert!(covers.should_ask(&album, t));
+        assert!(covers.is_waiting(&album));
+        covers.forget(&album);
+        assert!(!covers.is_waiting(&album));
+        assert!(covers.should_ask(&album, t + Duration::from_secs(1)));
+        covers.record(&album, Err(()), NOW);
+        assert!(!covers.is_waiting(&album), "no answer is coming");
     }
 }

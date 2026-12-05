@@ -14,7 +14,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions, load::SizedTexture};
 use rustmusic_core::config::{DEFAULT_COVERART_URL, DEFAULT_MUSICBRAINZ_URL, parse_base_url};
 use rustmusic_core::covers::{embedded_cover, folder_cover, sniff_image_type};
-use rustmusic_core::online::OnlineClient;
+use rustmusic_core::online::{CoverAddress, CoverQuery, OnlineClient};
 
 use crate::audio::Repaint;
 use crate::cover_store::{CoverStore, Stored};
@@ -100,6 +100,22 @@ impl<T> Jobs<T> {
         }
     }
 
+    /// Takes out the waiting requests for which `drop` says yes.
+    fn remove(&self, mut drop: impl FnMut(&T) -> bool) -> Vec<T> {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut removed = Vec::new();
+        let mut kept = Vec::new();
+        for request in pending.drain(..) {
+            if drop(&request) {
+                removed.push(request);
+            } else {
+                kept.push(request);
+            }
+        }
+        *pending = kept;
+        removed
+    }
+
     fn close(&self) {
         self.closed.store(true, Ordering::Relaxed);
         self.wake.notify_all();
@@ -108,20 +124,26 @@ impl<T> Jobs<T> {
 
 type Found = (String, Option<Decoded>);
 
-/// The answer about a cover's web address: the key, and the address (`Ok(None)`: the album has
-/// none) or `Err` when the services could not be asked.
-pub type AddressFound = (String, Result<Option<String>, ()>);
+/// The answer about a cover's web address: the key, and the address with how it was found
+/// (`Ok(None)`: none was found) or `Err` when the services could not be asked.
+pub type AddressFound = (String, Result<Option<CoverAddress>, ()>);
+
+/// What a cover's web address is looked up for (for Discord): a track, with its album when
+/// tagged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddressQuery {
+    pub album_artist: String,
+    pub album: Option<String>,
+    pub artist: String,
+    pub title: String,
+}
 
 /// A job of the online thread.
 enum OnlineJob {
     /// Find and download a cover.
     Picture(CoverRequest),
-    /// Find the web address of an album's cover, without downloading it.
-    Address {
-        key: String,
-        artist: String,
-        album: String,
-    },
+    /// Find the web address of a track's album cover, without downloading it.
+    Address { key: String, query: AddressQuery },
 }
 
 /// The cover cache of the window.
@@ -263,15 +285,20 @@ impl CoverCache {
         }
     }
 
-    /// Asks for the web address of the cover of `album` by `artist` (for Discord), through the
-    /// same online thread, queue and pace as the covers; the answer comes back through
+    /// Asks for the web address of the cover of a track's album (for Discord), through the same
+    /// online thread, queue and pace as the covers; the answer comes back through
     /// [`Self::take_addresses`] under `key`.
-    pub fn find_address(&self, key: &str, artist: &str, album: &str) {
+    pub fn find_address(&self, key: &str, query: AddressQuery) {
         self.online_jobs.push(OnlineJob::Address {
             key: key.to_owned(),
-            artist: artist.to_owned(),
-            album: album.to_owned(),
+            query,
         });
+    }
+
+    /// Drops the waiting address questions other than the one for `key` (the track playing
+    /// now) and returns their keys. A question already being answered goes on.
+    pub fn drop_addresses_except(&self, key: Option<&str>) -> Vec<String> {
+        drop_other_addresses(&self.online_jobs, key)
     }
 
     /// The answers about covers' web addresses that have arrived. It reads no texture, so it
@@ -350,14 +377,19 @@ impl OnlineWorker {
         while let Some(job) = self.jobs.pop() {
             let request = match job {
                 OnlineJob::Picture(request) => request,
-                OnlineJob::Address { key, artist, album } => {
+                OnlineJob::Address { key, query } => {
                     let answer = if self.online.load(Ordering::Relaxed) {
                         if connection.is_none() {
                             connection = connect();
                         }
                         match &connection {
                             Some((runtime, client)) => runtime
-                                .block_on(client.try_cover_url(&artist, &album))
+                                .block_on(client.try_cover_url(&CoverQuery {
+                                    album_artist: &query.album_artist,
+                                    album: query.album.as_deref(),
+                                    artist: &query.artist,
+                                    title: &query.title,
+                                }))
                                 .map_err(|_| ()),
                             None => Err(()),
                         }
@@ -508,6 +540,20 @@ pub fn deep_colour(pixels: impl Iterator<Item = [u8; 4]>) -> Color32 {
     Color32::from(hsva)
 }
 
+/// Takes the address questions other than the one for `key` out of `jobs`; returns their keys.
+fn drop_other_addresses(jobs: &Jobs<OnlineJob>, key: Option<&str>) -> Vec<String> {
+    jobs.remove(|job| match job {
+        OnlineJob::Address { key: asked, .. } => Some(asked.as_str()) != key,
+        OnlineJob::Picture(_) => false,
+    })
+    .into_iter()
+    .filter_map(|job| match job {
+        OnlineJob::Address { key, .. } => Some(key),
+        OnlineJob::Picture(_) => None,
+    })
+    .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -574,5 +620,45 @@ mod tests {
             "offline"
         );
         assert_eq!(cache.textures(), 1);
+    }
+
+    #[test]
+    fn a_track_change_drops_the_other_address_questions() {
+        let jobs: Arc<Jobs<OnlineJob>> = Jobs::new();
+        let question = |key: &str| OnlineJob::Address {
+            key: key.to_owned(),
+            query: AddressQuery {
+                album_artist: "A".to_owned(),
+                album: Some(key.to_owned()),
+                artist: "A".to_owned(),
+                title: "T".to_owned(),
+            },
+        };
+        jobs.push(question("old"));
+        jobs.push(OnlineJob::Picture(CoverRequest {
+            key: "picture".to_owned(),
+            file: PathBuf::from("/m/a.mp3"),
+            artist: None,
+            album: None,
+        }));
+        jobs.push(question("older"));
+        jobs.push(question("now"));
+        let mut dropped = drop_other_addresses(&jobs, Some("now"));
+        dropped.sort();
+        assert_eq!(dropped, ["old", "older"]);
+        // The question for the track playing now and the picture stay.
+        let left: Vec<String> = std::iter::from_fn(|| {
+            let pending = jobs.pending.lock().unwrap().len();
+            (pending > 0).then(|| match jobs.pop() {
+                Some(OnlineJob::Address { key, .. }) => key,
+                Some(OnlineJob::Picture(request)) => request.key,
+                None => String::new(),
+            })
+        })
+        .collect();
+        assert_eq!(left, ["now", "picture"]);
+        // Nothing playing: every question goes.
+        jobs.push(question("x"));
+        assert_eq!(drop_other_addresses(&jobs, None), ["x"]);
     }
 }

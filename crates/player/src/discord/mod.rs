@@ -10,6 +10,7 @@
 
 pub mod activity;
 pub mod covers;
+pub mod hold;
 pub mod ipc;
 pub mod pacing;
 
