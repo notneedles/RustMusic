@@ -1273,6 +1273,51 @@ async fn every_answer_forbids_content_sniffing() {
 }
 
 #[tokio::test]
+async fn a_compilation_folder_is_one_album() {
+    let app = TestApp::start().await;
+    for (file, title, artist, number) in [
+        ("1.wav", "Opening", "Artist A", 1),
+        ("2.wav", "Middle", "Artist B", 2),
+        ("3.wav", "Closing", "Artist C", 3),
+    ] {
+        write_wav(
+            &app.root().join("Summer Mix").join(file),
+            Tags {
+                title: Some(title),
+                artist: Some(artist),
+                album: Some("Summer Mix"),
+                track: Some(number),
+                ..Tags::default()
+            },
+        );
+    }
+    let (status, body) = app.scan("albums").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let albums = &body["albums"];
+    assert_eq!(strings(albums, "name"), ["Summer Mix"]);
+    assert_eq!(albums[0]["artist"], "Various Artists");
+    assert_eq!(
+        strings(&albums[0]["tracks"], "title"),
+        ["Opening", "Middle", "Closing"]
+    );
+    let folder = path_in(&app, "Summer Mix");
+    assert_eq!(
+        albums[0]["id"],
+        fnv1a(&format!("album:summer mix\u{1f}folder\u{1f}{folder}"))
+    );
+
+    let (_, body) = app.scan("artists").await;
+    let artists = &body["artists"];
+    assert_eq!(
+        strings(artists, "name"),
+        ["Artist A", "Artist B", "Artist C"]
+    );
+    for artist in artists.as_array().unwrap() {
+        assert_eq!(strings(&artist["albums"], "name"), ["Summer Mix"]);
+    }
+}
+
+#[tokio::test]
 async fn stream_serves_whole_files_and_ranges() {
     let app = TestApp::start().await;
     standard_library(app.root());
