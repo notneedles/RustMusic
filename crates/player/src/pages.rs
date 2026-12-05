@@ -623,7 +623,7 @@ impl PlayerApp {
                     }
                     ui.add_space(10.0);
                     self.album_shelf(ui, &albums);
-                    ui.add_space(30.0);
+                    ui.add_space(12.0);
                 }
 
                 if section_link(ui, "Tracks", "Show all tracks") {
@@ -1160,7 +1160,14 @@ impl PlayerApp {
 
         let body = font(Weight::Regular, 14.5);
         let small = font(Weight::Regular, 13.0);
-        let duration_right = rect.right() - MORE_WIDTH - 4.0;
+        let duration_right = match kind {
+            // In the table, the duration column (as in the header).
+            RowKind::Table => {
+                let [_, _, _, (_, end)] = table_columns(rect.width() - MORE_WIDTH);
+                rect.left() + end
+            }
+            _ => rect.right() - MORE_WIDTH - 4.0,
+        };
         if !matches!(kind, RowKind::Compact { .. }) {
             let duration = track.duration_ms.map(format_duration).unwrap_or_default();
             painter.text(
@@ -1336,7 +1343,7 @@ impl PlayerApp {
         // The header: a click on a column sorts by it, a second click reverses.
         let width = ui.available_width();
         let (header, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
-        let columns = table_columns(width - 12.0 - MORE_WIDTH);
+        let columns = table_columns(width - MORE_WIDTH);
         for (column, (from, to)) in TrackColumn::ALL.into_iter().zip(columns) {
             let rect = Rect::from_x_y_ranges(
                 header.left() + from - 6.0..=header.left() + to + 6.0,
@@ -1806,7 +1813,7 @@ impl PlayerApp {
                         );
                     }
                 });
-                ui.add_space(24.0);
+                ui.add_space(BOTTOM_ROOM);
             });
         if online != self.settings.online {
             self.set_online(online);
