@@ -46,18 +46,22 @@ pub struct Palette {
     pub warning: Color32,
     /// Shadows under cards and the player bar.
     pub shadow: Color32,
+    /// The floating player (painted at [`PILL_OPACITY`] over the page).
+    pub pill: Color32,
+    /// The middle of the floating player, around the playing track.
+    pub pill_block: Color32,
 }
 
 impl Palette {
     pub const DARK: Self = Self {
         background: Color32::from_rgb(0x00, 0x00, 0x00),
-        surface: Color32::from_rgb(0x0b, 0x0b, 0x0d),
+        surface: Color32::from_rgb(0x14, 0x14, 0x16),
         raised: Color32::from_rgb(0x1c, 0x1c, 0x1e),
         raised2: Color32::from_rgb(0x2c, 0x2c, 0x2e),
         hover: Color32::from_rgba_premultiplied(15, 15, 15, 15),
         selected: Color32::from_rgba_premultiplied(26, 26, 26, 26),
         text: Color32::from_rgb(0xf5, 0xf5, 0xf7),
-        weak_text: Color32::from_rgb(0x8e, 0x8e, 0x93),
+        weak_text: Color32::from_rgb(0x98, 0x98, 0x9e),
         faint_text: Color32::from_rgb(0x86, 0x86, 0x8b),
         accent: Color32::from_rgb(0xdc, 0x1f, 0x3a),
         accent_text: Color32::from_rgb(0xff, 0x5a, 0x6e),
@@ -66,6 +70,8 @@ impl Palette {
         placeholder: Color32::from_rgb(0x1c, 0x1c, 0x1e),
         warning: Color32::from_rgb(0xff, 0xb3, 0x40),
         shadow: Color32::from_black_alpha(160),
+        pill: Color32::from_rgb(0x1e, 0x1e, 0x21),
+        pill_block: Color32::from_rgb(0x2a, 0x2a, 0x2d),
     };
 
     pub const LIGHT: Self = Self {
@@ -76,15 +82,17 @@ impl Palette {
         hover: Color32::from_black_alpha(13),
         selected: Color32::from_black_alpha(20),
         text: Color32::from_rgb(0x1d, 0x1d, 0x1f),
-        weak_text: Color32::from_rgb(0x6e, 0x6e, 0x73),
+        weak_text: Color32::from_rgb(0x63, 0x63, 0x68),
         faint_text: Color32::from_rgb(0x6e, 0x6e, 0x73),
         accent: Color32::from_rgb(0xd0, 0x21, 0x3a),
         accent_text: Color32::from_rgb(0xc8, 0x1e, 0x35),
         on_accent: Color32::from_rgb(0xff, 0xff, 0xff),
         separator: Color32::from_black_alpha(26),
         placeholder: Color32::from_rgb(0xe5, 0xe5, 0xea),
-        warning: Color32::from_rgb(0xa8, 0x5a, 0x00),
-        shadow: Color32::from_black_alpha(40),
+        warning: Color32::from_rgb(0x9a, 0x52, 0x00),
+        shadow: Color32::from_black_alpha(36),
+        pill: Color32::from_rgb(0xf6, 0xf6, 0xf8),
+        pill_block: Color32::from_rgb(0xe8, 0xe8, 0xeb),
     };
 
     pub fn of(theme: Theme) -> Self {
@@ -96,9 +104,15 @@ impl Palette {
 }
 
 /// Space around the content of the pages.
-pub const PAGE_MARGIN: i8 = 28;
-/// Rounding of album covers in grids.
-pub const CARD_RADIUS: u8 = 8;
+pub const PAGE_MARGIN: i8 = 32;
+/// Rounding of album covers in grids and shelves.
+pub const CARD_RADIUS: u8 = 10;
+/// Rounding of the floating panels (the sidebar and the queue).
+pub const PANEL_RADIUS: u8 = 14;
+/// Space between the floating panels and the edges of the window.
+pub const PANEL_INSET: i8 = 8;
+/// How opaque the floating player is (egui cannot blur what is behind it).
+pub const PILL_OPACITY: f32 = 0.96;
 
 /// A weight of the interface font.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,7 +240,7 @@ pub fn apply(ctx: &egui::Context, theme: Theme) {
             (TextStyle::Small, font(Weight::Regular, 12.5)),
             (TextStyle::Body, font(Weight::Regular, 14.5)),
             (TextStyle::Button, font(Weight::Medium, 14.5)),
-            (TextStyle::Heading, font(Weight::Display, 32.0)),
+            (TextStyle::Heading, font(Weight::Display, 34.0)),
             (
                 TextStyle::Monospace,
                 FontId::new(13.0, FontFamily::Monospace),
@@ -296,6 +310,86 @@ mod tests {
                 contrast(palette.accent, palette.background) >= 3.0,
                 "{palette:?}"
             );
+            // The sidebar icons are accent marks on the floating panel.
+            assert!(
+                contrast(palette.accent_text, palette.surface) >= 3.0,
+                "{palette:?}"
+            );
+        }
+    }
+
+    /// `top` painted with `opacity` over `under`.
+    fn over(top: Color32, opacity: f32, under: Color32) -> Color32 {
+        let mix =
+            |a: u8, b: u8| (f32::from(a) * opacity + f32::from(b) * (1.0 - opacity)).round() as u8;
+        Color32::from_rgb(
+            mix(top.r(), under.r()),
+            mix(top.g(), under.g()),
+            mix(top.b(), under.b()),
+        )
+    }
+
+    #[test]
+    fn the_floating_player_is_readable_over_anything() {
+        for palette in [Palette::DARK, Palette::LIGHT] {
+            // Whatever scrolls under the player (black, white, a cover) shows through a little.
+            let pills = [Color32::BLACK, Color32::WHITE]
+                .map(|under| over(palette.pill, PILL_OPACITY, under));
+            // The middle block is painted opaque on top of it.
+            for ground in pills.into_iter().chain([palette.pill_block]) {
+                assert!(
+                    contrast(palette.text, ground) >= 7.0,
+                    "{palette:?} {ground:?}"
+                );
+                assert!(
+                    contrast(palette.weak_text, ground) >= 4.5,
+                    "{palette:?} {ground:?}"
+                );
+                assert!(
+                    contrast(palette.warning, ground) >= 4.5,
+                    "{palette:?} {ground:?}"
+                );
+            }
+            // The mode switches (shuffle, repeat, queue) are accent glyphs on the pill.
+            for ground in pills {
+                assert!(
+                    contrast(palette.accent_text, ground) >= 3.0,
+                    "{palette:?} {ground:?}"
+                );
+            }
+        }
+    }
+
+    /// A translucent (premultiplied) fill painted over an opaque ground.
+    fn fill_over(fill: Color32, ground: Color32) -> Color32 {
+        let keep = 1.0 - f32::from(fill.a()) / 255.0;
+        let mix = |a: u8, b: u8| (f32::from(a) + f32::from(b) * keep).round().min(255.0) as u8;
+        Color32::from_rgb(
+            mix(fill.r(), ground.r()),
+            mix(fill.g(), ground.g()),
+            mix(fill.b(), ground.b()),
+        )
+    }
+
+    #[test]
+    fn hovered_and_selected_rows_are_readable() {
+        for palette in [Palette::DARK, Palette::LIGHT] {
+            // Titles on any row of any surface, menus (`raised`) included.
+            for ground in [palette.background, palette.surface, palette.raised] {
+                for fill in [palette.hover, palette.selected] {
+                    let shown = fill_over(fill, ground);
+                    assert!(contrast(palette.text, shown) >= 7.0, "{palette:?}");
+                }
+            }
+            // Grey details: track rows on the page, queue rows on the floating panel.
+            for (fill, ground) in [
+                (palette.selected, palette.background),
+                (palette.hover, palette.background),
+                (palette.hover, palette.surface),
+            ] {
+                let shown = fill_over(fill, ground);
+                assert!(contrast(palette.weak_text, shown) >= 4.5, "{palette:?}");
+            }
         }
     }
 }

@@ -264,6 +264,36 @@ impl<T> Queue<T> {
         self.current()
     }
 
+    /// Puts `item` right after the current item, so that it plays next, with shuffle on or off.
+    /// In list order it is placed after the current item too, so it still comes next when
+    /// shuffle is turned off. An empty queue simply gets `item` as its current item.
+    pub fn insert_next(&mut self, item: T) {
+        let (Some(position), Some(current)) = (self.position, self.current_list_index()) else {
+            self.set_items(vec![item], 0);
+            return;
+        };
+        let at = (current + 1).min(self.items.len());
+        self.items.insert(at, item);
+        for index in &mut self.order {
+            if *index >= at {
+                *index += 1;
+            }
+        }
+        let slot = (position + 1).min(self.order.len());
+        self.order.insert(slot, at);
+    }
+
+    /// Adds `item` at the end of the play order (and of the list), with shuffle on or off. An
+    /// empty queue simply gets `item` as its current item.
+    pub fn push_back(&mut self, item: T) {
+        if self.position.is_none() {
+            self.set_items(vec![item], 0);
+            return;
+        }
+        self.items.push(item);
+        self.order.push(self.items.len() - 1);
+    }
+
     /// Makes the item `offset` places after the current one (as listed by [`Self::upcoming`],
     /// counting from 0) current, and returns it.
     pub fn jump_ahead(&mut self, offset: usize) -> Option<&T> {
@@ -438,6 +468,116 @@ mod tests {
         assert_eq!(queue.jump_ahead(1), None, "past the end");
         assert_eq!(queue.current(), Some(&"c"));
         assert_eq!(queue.jump_ahead(usize::MAX), None);
+    }
+
+    #[test]
+    fn an_item_inserted_next_plays_next_in_list_order() {
+        let mut queue = queue(&["a", "b", "c", "d"], 1);
+        queue.insert_next("x");
+        assert_eq!(queue.current(), Some(&"b"));
+        assert_eq!(upcoming(&queue), ["x", "c", "d"]);
+        queue.insert_next("y");
+        assert_eq!(upcoming(&queue), ["y", "x", "c", "d"], "the newest first");
+        assert_eq!(queue.len(), 6);
+        assert_eq!(queue.advance(Advance::Skip), Some(&"y"));
+        assert_eq!(queue.advance(Advance::Skip), Some(&"x"));
+        assert_eq!(queue.advance(Advance::Skip), Some(&"c"));
+        assert_eq!(queue.previous(), Some(&"x"));
+        // Previous goes back over the earlier items in list order.
+        queue.previous();
+        queue.previous();
+        assert_eq!(queue.current(), Some(&"b"));
+        assert_eq!(queue.previous(), Some(&"a"));
+    }
+
+    #[test]
+    fn an_item_inserted_next_plays_next_with_shuffle() {
+        let items: Vec<&str> = vec!["a", "b", "c", "d", "e", "f"];
+        let mut queue = queue(&items, 0);
+        queue.set_shuffle(true);
+        queue.advance(Advance::Skip);
+        let current = *queue.current().unwrap();
+        let before = upcoming(&queue);
+        queue.insert_next("x");
+        assert_eq!(queue.current(), Some(&current));
+        let after = upcoming(&queue);
+        assert_eq!(after[0], "x");
+        assert_eq!(after[1..], before[..], "the rest keeps its shuffled order");
+        assert_eq!(queue.advance(Advance::Ended), Some(&"x"));
+        // Turning shuffle off keeps x where it is in list order: right after the item that
+        // was current when it was added.
+        queue.set_shuffle(false);
+        assert_eq!(queue.current(), Some(&"x"));
+        queue.previous();
+        assert_eq!(queue.current(), Some(&current));
+    }
+
+    #[test]
+    fn an_item_inserted_next_then_shuffle_off_still_comes_next() {
+        let mut queue = queue(&["a", "b", "c", "d", "e"], 0);
+        queue.set_shuffle(true);
+        let current = *queue.current().unwrap();
+        queue.insert_next("x");
+        queue.set_shuffle(false);
+        assert_eq!(queue.current(), Some(&current));
+        assert_eq!(upcoming(&queue).first(), Some(&"x"));
+    }
+
+    #[test]
+    fn an_item_added_to_the_queue_plays_last() {
+        let mut queue = queue(&["a", "b", "c"], 0);
+        queue.push_back("x");
+        assert_eq!(upcoming(&queue), ["b", "c", "x"]);
+        assert_eq!(queue.current(), Some(&"a"));
+
+        let mut shuffled = queue_with_shuffle(&["a", "b", "c", "d", "e"], 2);
+        let before = upcoming(&shuffled);
+        shuffled.push_back("x");
+        let after = upcoming(&shuffled);
+        assert_eq!(after.last(), Some(&"x"));
+        assert_eq!(after[..after.len() - 1], before[..]);
+        shuffled.set_shuffle(false);
+        assert_eq!(
+            upcoming(&shuffled).last(),
+            Some(&"x"),
+            "last in list order too"
+        );
+    }
+
+    #[test]
+    fn an_empty_queue_starts_with_the_added_item() {
+        for next in [true, false] {
+            for shuffle in [true, false] {
+                let mut queue: Queue<&str> = Queue::new(Rng::new(9));
+                queue.set_shuffle(shuffle);
+                if next {
+                    queue.insert_next("x");
+                } else {
+                    queue.push_back("x");
+                }
+                assert_eq!(queue.current(), Some(&"x"));
+                assert_eq!(queue.position(), Some(0));
+                assert!(upcoming(&queue).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn items_added_at_the_last_item_are_reached_by_advancing() {
+        let mut queue = queue(&["a", "b"], 1);
+        queue.push_back("y");
+        queue.insert_next("x");
+        assert_eq!(upcoming(&queue), ["x", "y"]);
+        assert_eq!(queue.advance(Advance::Ended), Some(&"x"));
+        assert_eq!(queue.advance(Advance::Ended), Some(&"y"));
+        assert_eq!(queue.advance(Advance::Ended), None);
+    }
+
+    fn queue_with_shuffle(items: &[&'static str], start: usize) -> Queue<&'static str> {
+        let mut queue = Queue::new(Rng::new(11));
+        queue.set_shuffle(true);
+        queue.set_items(items.to_vec(), start);
+        queue
     }
 
     #[test]

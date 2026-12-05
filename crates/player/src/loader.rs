@@ -1,12 +1,13 @@
 //! Scanning the music folder on a background thread, with progress, using the shared library
 //! code (walk, tags, grouping) and the library cache file.
 
+use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use rustmusic_core::grouping::{self, Library};
 use rustmusic_core::library::{self, ScannedFile, TagCache};
@@ -26,16 +27,24 @@ pub struct LoadedLibrary {
     pub library: Library,
     /// Files with an audio extension that could not be read.
     pub skipped: Vec<Skipped>,
+    /// When each file was last modified, by track path (as in [`rustmusic_core::models::Track::path`]),
+    /// for the "recently added" views. Files whose time is unknown are missing.
+    pub modified: HashMap<String, SystemTime>,
 }
 
 impl LoadedLibrary {
     /// Groups scanned files.
     pub fn from_files(root: PathBuf, files: Vec<ScannedFile>) -> Self {
+        let modified = files
+            .iter()
+            .filter_map(|file| Some((library::display_path(&file.path), file.modified?)))
+            .collect();
         let (tracks, skipped) = library::tracks_and_skipped(files);
         Self {
             root,
             library: grouping::build(tracks),
             skipped,
+            modified,
         }
     }
 }
@@ -154,6 +163,7 @@ impl Job {
                     .map(|entry| ScannedFile {
                         path: entry.path.clone(),
                         size: entry.size,
+                        modified: Some(entry.modified),
                         info: entry.info.clone(),
                     })
                     .collect();

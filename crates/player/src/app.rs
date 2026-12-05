@@ -1,12 +1,13 @@
 //! The application: its state, what happens on each frame, and the layout of the window.
-//! The pages are drawn in [`crate::pages`], the player bar and the queue in [`crate::bar`].
+//! The pages are drawn in [`crate::pages`], the floating player and the queue in
+//! [`crate::bar`].
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use eframe::egui::{self, Key, Modifiers, TextureHandle};
+use eframe::egui::{self, Key, Modifiers, Popup, TextureHandle};
 use rustmusic_core::grouping::SearchResult;
 use rustmusic_core::library::{TAG_CACHE_CAPACITY, TagCache};
 use rustmusic_core::models::{Album, Artist, Track};
@@ -61,6 +62,10 @@ impl AppOptions {
 /// The page shown in the main area.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Page {
+    /// Shelves of what was added lately: the first page once a library is loaded.
+    Home,
+    /// The albums, the most recently added first.
+    RecentlyAdded,
     Albums,
     Artists,
     Tracks,
@@ -74,7 +79,10 @@ pub enum Page {
 impl Page {
     /// Whether search results replace this page while the search box has text.
     pub fn is_list(&self) -> bool {
-        matches!(self, Self::Albums | Self::Artists | Self::Tracks)
+        matches!(
+            self,
+            Self::Home | Self::RecentlyAdded | Self::Albums | Self::Artists | Self::Tracks
+        )
     }
 }
 
@@ -83,6 +91,8 @@ impl Page {
 pub enum ListId {
     /// The tracks table, in its current order.
     AllTracks,
+    /// Every track, the most recently added first (the home page shows the start of it).
+    RecentTracks,
     Album(String),
     /// Every track of an artist: their albums, then their tracks without an album.
     Artist(String),
@@ -92,34 +102,157 @@ pub enum ListId {
     Search,
 }
 
-/// The library with lookups by id.
+/// The library with lookups by id, and the "recently added" orders (newest file first).
 pub struct LibraryView {
     pub loaded: LoadedLibrary,
     albums: HashMap<String, usize>,
     artists: HashMap<String, usize>,
+    /// The album of each track that has one, by track path.
+    track_albums: HashMap<String, usize>,
+    /// Album indexes, the album with the newest file first.
+    recent_albums: Vec<usize>,
+    /// Track indexes, the newest file first.
+    recent_tracks: Vec<usize>,
+    /// Artists with an album, the one with the newest album first, each with that album
+    /// (whose cover is their picture).
+    recent_artists: Vec<(usize, usize)>,
+    /// The album whose cover is an artist's picture, by artist id.
+    artist_pictures: HashMap<String, usize>,
+}
+
+/// Indexes of `times`, the newest first; equal times keep their order.
+fn newest_first(times: &[SystemTime]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..times.len()).collect();
+    order.sort_by(|&a, &b| times.get(b).cmp(&times.get(a)).then(a.cmp(&b)));
+    order
 }
 
 impl LibraryView {
     pub fn new(loaded: LoadedLibrary) -> Self {
-        let albums = loaded
-            .library
+        let library = &loaded.library;
+        let albums: HashMap<String, usize> = library
             .albums
             .iter()
             .enumerate()
             .map(|(index, album)| (album.id.clone(), index))
             .collect();
-        let artists = loaded
-            .library
+        let artists = library
             .artists
             .iter()
             .enumerate()
             .map(|(index, artist)| (artist.id.clone(), index))
             .collect();
+        let track_albums = library
+            .albums
+            .iter()
+            .enumerate()
+            .flat_map(|(index, album)| {
+                album
+                    .tracks
+                    .iter()
+                    .map(move |track| (track.path.clone(), index))
+            })
+            .collect();
+
+        // When a file was added: its modification time; unknown times count as the oldest.
+        let added = |track: &Track| {
+            loaded
+                .modified
+                .get(&track.path)
+                .copied()
+                .unwrap_or(UNIX_EPOCH)
+        };
+        let track_times: Vec<SystemTime> = library.tracks.iter().map(added).collect();
+        let album_times: Vec<SystemTime> = library
+            .albums
+            .iter()
+            .map(|album| album.tracks.iter().map(added).max().unwrap_or(UNIX_EPOCH))
+            .collect();
+        let recent_tracks = newest_first(&track_times);
+        let recent_albums = newest_first(&album_times);
+
+        // An artist's picture is the cover of their most recently added album.
+        let rank: HashMap<usize, usize> = recent_albums
+            .iter()
+            .enumerate()
+            .map(|(rank, &album)| (album, rank))
+            .collect();
+        let mut ranked: Vec<(usize, usize, usize)> = library
+            .artists
+            .iter()
+            .enumerate()
+            .filter_map(|(index, artist)| {
+                artist
+                    .albums
+                    .iter()
+                    .filter_map(|album| albums.get(&album.id).copied())
+                    .filter_map(|album| Some((*rank.get(&album)?, album)))
+                    .min()
+                    .map(|(rank, album)| (rank, index, album))
+            })
+            .collect();
+        ranked.sort_unstable();
+        let artist_pictures = ranked
+            .iter()
+            .filter_map(|&(_, artist, album)| {
+                Some((library.artists.get(artist)?.id.clone(), album))
+            })
+            .collect();
+        let recent_artists = ranked
+            .into_iter()
+            .map(|(_, artist, album)| (artist, album))
+            .collect();
         Self {
-            loaded,
             albums,
             artists,
+            track_albums,
+            recent_albums,
+            recent_tracks,
+            recent_artists,
+            artist_pictures,
+            loaded,
         }
+    }
+
+    /// The albums, the one with the most recently added file first.
+    pub fn recent_albums(&self) -> impl Iterator<Item = &Album> {
+        self.recent_albums
+            .iter()
+            .filter_map(|&index| self.loaded.library.albums.get(index))
+    }
+
+    /// The tracks, the most recently added first.
+    pub fn recent_tracks(&self) -> impl Iterator<Item = &Track> {
+        self.recent_tracks
+            .iter()
+            .filter_map(|&index| self.loaded.library.tracks.get(index))
+    }
+
+    /// The artists that have an album, the one with the most recently added album first,
+    /// each with that album.
+    pub fn recent_artists(&self) -> impl Iterator<Item = (&Artist, &Album)> {
+        self.recent_artists.iter().filter_map(|&(artist, album)| {
+            Some((
+                self.loaded.library.artists.get(artist)?,
+                self.loaded.library.albums.get(album)?,
+            ))
+        })
+    }
+
+    /// The album whose cover stands for an artist, if they have one.
+    pub fn artist_picture(&self, artist_id: &str) -> Option<&Album> {
+        self.loaded
+            .library
+            .albums
+            .get(*self.artist_pictures.get(artist_id)?)
+    }
+
+    /// The album a track belongs to, if any.
+    pub fn album_of(&self, track: &Track) -> Option<&Album> {
+        self.loaded
+            .library
+            .albums
+            .get(*self.track_albums.get(&track.path)?)
     }
 
     pub fn album(&self, id: &str) -> Option<&Album> {
@@ -228,7 +361,7 @@ impl PlayerApp {
             progress: None,
             library: None,
             welcome_message: None,
-            page: Page::Albums,
+            page: Page::Home,
             history: Vec::new(),
             search: String::new(),
             search_cache: None,
@@ -271,6 +404,11 @@ impl PlayerApp {
     /// The loaded library, if any.
     pub fn library(&self) -> Option<&LoadedLibrary> {
         self.library.as_deref().map(|view| &view.loaded)
+    }
+
+    /// The loaded library with its lookups and "recently added" orders, if any.
+    pub fn library_view(&self) -> Option<&LibraryView> {
+        self.library.as_deref()
     }
 
     /// Whether a scan is running.
@@ -423,7 +561,7 @@ impl PlayerApp {
         self.sorted = None;
         self.welcome_message = None;
         self.tags = Arc::new(TagCache::new(TAG_CACHE_CAPACITY));
-        self.open_root(Page::Albums);
+        self.open_root(Page::Home);
         self.start_scan(true);
     }
 
@@ -451,14 +589,14 @@ impl PlayerApp {
 
     fn set_library(&mut self, loaded: LoadedLibrary) {
         let view = Arc::new(LibraryView::new(loaded));
-        // A page about an album or artist that is gone goes back to the albums.
+        // A page about an album or artist that is gone goes back to the home page.
         let missing = match &self.page {
             Page::Album(id) => view.album(id).is_none(),
             Page::Artist(id) => view.artist(id).is_none(),
             _ => false,
         };
         if missing {
-            self.open_root(Page::Albums);
+            self.open_root(Page::Home);
         }
         self.history.retain(|page| match page {
             Page::Album(id) => view.album(id).is_some(),
@@ -493,7 +631,7 @@ impl PlayerApp {
                     self.library = None;
                     self.progress = None;
                     self.loader = None;
-                    self.open_root(Page::Albums);
+                    self.open_root(Page::Home);
                     self.welcome_message = Some(format!("{message} Choose it again."));
                     return;
                 }
@@ -546,6 +684,7 @@ impl PlayerApp {
                 .iter()
                 .filter_map(|&index| library.tracks().get(index).cloned())
                 .collect(),
+            ListId::RecentTracks => library.recent_tracks().cloned().collect(),
             ListId::Album(id) => library
                 .album(id)
                 .map(|album| album.tracks.clone())
@@ -596,6 +735,26 @@ impl PlayerApp {
         self.selection = Some((list.clone(), start));
     }
 
+    /// Queues `track` to play after the current one (or plays it when nothing is queued).
+    pub fn play_next(&mut self, track: Track) {
+        let title = track.title.clone();
+        let queued = !self.playback.queue().is_empty();
+        self.playback.play_next(track);
+        if queued {
+            self.notify(format!("“{title}” will play next."));
+        }
+    }
+
+    /// Queues `track` after everything else (or plays it when nothing is queued).
+    pub fn add_to_queue(&mut self, track: Track) {
+        let title = track.title.clone();
+        let queued = !self.playback.queue().is_empty();
+        self.playback.add_to_queue(track);
+        if queued {
+            self.notify(format!("“{title}” was added to the queue."));
+        }
+    }
+
     pub(crate) fn select(&mut self, list: &ListId, index: usize) {
         self.selection = Some((list.clone(), index));
     }
@@ -632,12 +791,17 @@ impl PlayerApp {
         }
         let typing = ctx.text_edit_focused();
         let has_selection = self.selection.is_some();
+        // An open menu keeps Escape (to close it) and Enter for itself.
+        let menu_open = Popup::is_any_open(ctx);
         let (space, find, enter, escape) = ctx.input_mut(|input| {
             (
                 !typing && input.consume_key(Modifiers::NONE, Key::Space),
                 input.consume_key(Modifiers::COMMAND, Key::F),
-                !typing && has_selection && input.consume_key(Modifiers::NONE, Key::Enter),
-                !typing && input.consume_key(Modifiers::NONE, Key::Escape),
+                !typing
+                    && !menu_open
+                    && has_selection
+                    && input.consume_key(Modifiers::NONE, Key::Enter),
+                !typing && !menu_open && input.consume_key(Modifiers::NONE, Key::Escape),
             )
         });
         if space {
@@ -670,12 +834,12 @@ impl PlayerApp {
         if self.library.is_none() && self.loader.is_none() {
             self.welcome(ui);
         } else {
-            self.player_bar(ui);
             self.sidebar(ui);
             if self.show_queue {
                 self.queue_panel(ui);
             }
-            self.main_area(ui);
+            let area = self.main_area(ui);
+            self.player_pill(&ctx, area);
         }
 
         if let Some(picker) = &mut self.picker {
@@ -735,4 +899,90 @@ pub fn window_icon() -> Option<egui::IconData> {
     eframe::icon_data::from_png_bytes(ICON_PNG)
         .inspect_err(|error| log::warn!("cannot decode the window icon: {error}"))
         .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustmusic_core::library::{TagCache, scan};
+
+    fn fixture_view() -> (tempfile::TempDir, LoadedLibrary) {
+        let dir = tempfile::tempdir().unwrap();
+        crate::fixture::write_library(dir.path(), false).unwrap();
+        let files = scan(dir.path(), &TagCache::new(1000)).unwrap();
+        let loaded = LoadedLibrary::from_files(dir.path().to_path_buf(), files);
+        (dir, loaded)
+    }
+
+    #[test]
+    fn recently_added_follows_the_file_times() {
+        let (_dir, loaded) = fixture_view();
+        let view = LibraryView::new(loaded);
+        let albums: Vec<&str> = view
+            .recent_albums()
+            .take(4)
+            .map(|album| album.name.as_str())
+            .collect();
+        assert_eq!(albums, crate::fixture::RECENTLY_ADDED);
+        assert_eq!(
+            view.recent_albums().count(),
+            view.loaded.library.albums.len()
+        );
+
+        let tracks: Vec<&str> = view
+            .recent_tracks()
+            .take(5)
+            .map(|track| track.title.as_str())
+            .collect();
+        assert_eq!(
+            tracks,
+            [
+                "Neon Rain",
+                "Slow Dance",
+                "Taxi Lights",
+                "Last Call",
+                "夜明けの街"
+            ]
+        );
+        assert_eq!(view.recent_tracks().count(), view.tracks().len());
+
+        let (artist, album) = view.recent_artists().next().unwrap();
+        assert_eq!(artist.name, "The Velvet Hours");
+        assert_eq!(album.name, "Midnight Avenue");
+        assert_eq!(
+            view.artist_picture(&artist.id)
+                .map(|album| album.name.as_str()),
+            Some("Midnight Avenue")
+        );
+        let neon_rain = view.recent_tracks().next().unwrap();
+        assert_eq!(
+            view.album_of(neon_rain).map(|album| album.name.as_str()),
+            Some("Midnight Avenue")
+        );
+        let loose = view
+            .tracks()
+            .iter()
+            .find(|track| track.title == "Voice Memo")
+            .unwrap();
+        assert!(view.album_of(loose).is_none());
+    }
+
+    #[test]
+    fn without_file_times_the_library_order_is_kept() {
+        let (_dir, mut loaded) = fixture_view();
+        loaded.modified.clear();
+        let view = LibraryView::new(loaded);
+        let recent: Vec<&str> = view
+            .recent_albums()
+            .map(|album| album.id.as_str())
+            .collect();
+        let listed: Vec<&str> = view
+            .loaded
+            .library
+            .albums
+            .iter()
+            .map(|album| album.id.as_str())
+            .collect();
+        assert_eq!(recent, listed);
+    }
 }

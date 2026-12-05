@@ -132,6 +132,23 @@ fn button<'a>(harness: &'a Harness<'_, PlayerApp>, label: &'a str) -> egui_kitte
     harness.get_by_role_and_label(Role::Button, label)
 }
 
+/// Opens one of the pages of the sidebar.
+fn open_page(harness: &mut Harness<'_, PlayerApp>, label: &str) {
+    button(harness, label).click();
+    harness.run_ok();
+}
+
+/// The titles of the tracks after the current one.
+fn upcoming(harness: &Harness<'_, PlayerApp>) -> Vec<String> {
+    harness
+        .state()
+        .playback()
+        .queue()
+        .upcoming()
+        .map(|track| track.title.clone())
+        .collect()
+}
+
 #[test]
 fn the_welcome_screen_chooses_a_folder() {
     let fixture = fixture();
@@ -173,6 +190,8 @@ fn the_welcome_screen_chooses_a_folder() {
 #[test]
 fn albums_show_as_cards_and_open_an_album_page() {
     let (_fixture, mut harness, _log) = loaded();
+    assert_eq!(harness.state().page(), &Page::Home, "the first page");
+    open_page(&mut harness, "Albums");
     assert_eq!(harness.state().page(), &Page::Albums);
     for name in [
         "Northern Lights",
@@ -196,9 +215,10 @@ fn albums_show_as_cards_and_open_an_album_page() {
 }
 
 #[test]
-fn playing_a_track_updates_the_bar_and_the_queue() {
+fn playing_a_track_updates_the_player_and_the_queue() {
     let (_fixture, mut harness, log) = loaded();
     harness.get_by_label("Nothing playing");
+    open_page(&mut harness, "Albums");
     button(&harness, "Northern Lights").click();
     harness.run_ok();
     button(&harness, "Play album").click();
@@ -247,7 +267,7 @@ fn playing_a_track_updates_the_bar_and_the_queue() {
     button(&harness, "Up next: Afterglow");
     assert!(harness.query_by_label("Up next: Polar Night").is_none());
 
-    // Shuffle and repeat are switches of the bar.
+    // Shuffle and repeat are switches of the player.
     button(&harness, "Shuffle: off").click();
     harness.run_ok();
     assert!(harness.state().playback().shuffle());
@@ -391,6 +411,7 @@ fn without_an_audio_device_the_player_says_so() {
         app.library().is_some() && !app.is_scanning()
     });
     harness.get_by_label("No audio device found");
+    open_page(&mut harness, "Albums");
     button(&harness, "Play Northern Lights").click();
     harness.run_ok();
     assert_eq!(harness.state().playback().status(), Status::Stopped);
@@ -412,4 +433,236 @@ fn unreadable_files_are_counted_quietly() {
     harness.run_ok();
     harness.get_by_label_contains("They are left out of the library");
     harness.get_by_label_contains("damaged download.mp3");
+}
+
+#[test]
+fn home_shows_what_was_added_last_first() {
+    let (_fixture, mut harness, _log) = loaded();
+    assert_eq!(harness.state().page(), &Page::Home);
+    harness.get_by_role_and_label(Role::Label, "Home");
+    // The album shelf: the newest album on the left.
+    let lefts: Vec<f32> = fixture::RECENTLY_ADDED
+        .iter()
+        .map(|name| button(&harness, name).rect().left())
+        .collect();
+    assert!(lefts.windows(2).all(|pair| pair[0] < pair[1]), "{lefts:?}");
+    // The tracks shelf starts with the newest track; the artists shelf with the artist of the
+    // newest album.
+    button(&harness, "Neon Rain");
+    let first_track = button(&harness, "Neon Rain").rect();
+    let second_track = button(&harness, "Slow Dance").rect();
+    assert!(
+        first_track.top() < second_track.top(),
+        "filled column by column"
+    );
+    button(&harness, "The Velvet Hours");
+    // Nothing older than the shelves show.
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Button, "Demo Take 3")
+            .is_none()
+    );
+
+    // Enter on a selected shelf track plays the recent tracks from it.
+    button(&harness, "Slow Dance").click();
+    harness.run_ok();
+    harness.key_press(Key::Enter);
+    harness.run_ok();
+    let app = harness.state();
+    assert_eq!(app.playback().current().unwrap().title, "Slow Dance");
+    assert_eq!(
+        upcoming(&harness).first().map(String::as_str),
+        Some("Taxi Lights")
+    );
+
+    // An artist opens their page; the headings open the full pages.
+    button(&harness, "The Velvet Hours").click();
+    harness.run_ok();
+    assert!(matches!(harness.state().page(), Page::Artist(_)));
+    open_page(&mut harness, "Home");
+    button(&harness, "Show all tracks").click();
+    harness.run_ok();
+    assert_eq!(harness.state().page(), &Page::Tracks);
+    button(&harness, "Back").click();
+    harness.run_ok();
+    button(&harness, "Show all recently added albums").click();
+    harness.run_ok();
+    assert_eq!(harness.state().page(), &Page::RecentlyAdded);
+}
+
+#[test]
+fn recently_added_lists_the_newest_albums_first() {
+    let (_fixture, mut harness, _log) = loaded();
+    open_page(&mut harness, "Recently Added");
+    assert_eq!(harness.state().page(), &Page::RecentlyAdded);
+    harness.get_by_role_and_label(Role::Label, "Recently Added");
+    let rects: Vec<egui::Rect> = fixture::RECENTLY_ADDED
+        .iter()
+        .map(|name| button(&harness, name).rect())
+        .collect();
+    for pair in rects.windows(2) {
+        assert!(pair[0].left() < pair[1].left(), "{rects:?}");
+        assert!((pair[0].top() - pair[1].top()).abs() < 1.0, "{rects:?}");
+    }
+    // The albums page keeps its own order (by artist).
+    open_page(&mut harness, "Albums");
+    let desert = button(&harness, "Desert Bloom").rect();
+    let midnight = button(&harness, "Midnight Avenue").rect();
+    assert!(desert.left() < midnight.left() || desert.top() < midnight.top());
+}
+
+#[test]
+fn the_more_menu_plays_next_and_adds_to_the_queue() {
+    let (_fixture, mut harness, log) = loaded();
+    open_page(&mut harness, "Albums");
+    button(&harness, "Northern Lights").click();
+    harness.run_ok();
+    button(&harness, "Play album").click();
+    harness.run_ok();
+    assert_eq!(calls(&log), ["start 01.wav"]);
+    assert_eq!(
+        upcoming(&harness),
+        ["Glass Harbour", "Snowfield", "Lanterns", "Afterglow"]
+    );
+
+    button(&harness, "More options for Lanterns").click();
+    harness.run_ok();
+    button(&harness, "Play Next").click();
+    harness.run_ok();
+    assert_eq!(
+        upcoming(&harness),
+        [
+            "Lanterns",
+            "Glass Harbour",
+            "Snowfield",
+            "Lanterns",
+            "Afterglow"
+        ]
+    );
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Button, "Play Next")
+            .is_none(),
+        "closed"
+    );
+    assert!(
+        harness
+            .state()
+            .notices()
+            .iter()
+            .any(|notice| notice.contains("will play next"))
+    );
+
+    // A right click on a row opens the same menu.
+    button(&harness, "Glass Harbour").click_secondary();
+    harness.run_ok();
+    button(&harness, "Add to Queue").click();
+    harness.run_ok();
+    assert_eq!(
+        upcoming(&harness).last().map(String::as_str),
+        Some("Glass Harbour")
+    );
+    assert_eq!(upcoming(&harness).len(), 6);
+    assert_eq!(
+        calls(&log),
+        Vec::<String>::new(),
+        "playback was not interrupted"
+    );
+
+    // Next plays the track queued next.
+    button(&harness, "Next").click();
+    harness.run_ok();
+    assert_eq!(calls(&log), ["start 04.wav"]);
+    button(&harness, "Now playing: Lanterns by Aurora Fields");
+
+    // The menu leads to the artist.
+    button(&harness, "More options for Snowfield").click();
+    harness.run_ok();
+    button(&harness, "Go to Artist").click();
+    harness.run_ok();
+    assert!(matches!(harness.state().page(), Page::Artist(_)));
+}
+
+#[test]
+fn play_next_with_an_empty_queue_plays_at_once() {
+    let (_fixture, mut harness, log) = loaded();
+    open_page(&mut harness, "Tracks");
+    button(&harness, "More options for Voice Memo").click();
+    harness.run_ok();
+    button(&harness, "Play Next").click();
+    harness.run_ok();
+    assert_eq!(calls(&log), ["start Voice Memo.wav"]);
+    assert_eq!(harness.state().playback().status(), Status::Playing);
+    assert!(upcoming(&harness).is_empty());
+
+    // A track without an album has no "Go to Album"; Escape closes the menu without leaving
+    // the page.
+    button(&harness, "More options for Demo Take 3").click();
+    harness.run_ok();
+    button(&harness, "Go to Artist");
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Button, "Go to Album")
+            .is_none()
+    );
+    harness.key_press(Key::Escape);
+    harness.run_ok();
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Button, "Go to Artist")
+            .is_none()
+    );
+    assert_eq!(harness.state().page(), &Page::Tracks);
+}
+
+#[test]
+fn the_floating_player_seeks_mutes_and_opens_the_album() {
+    let (_fixture, mut harness, log) = loaded();
+    open_page(&mut harness, "Albums");
+    button(&harness, "Play Northern Lights").click();
+    harness.run_ok();
+    assert_eq!(calls(&log), ["start 01.wav"]);
+    open_page(&mut harness, "Home");
+
+    // A click on the line seeks.
+    harness.get_by_role_and_label(Role::Slider, "Seek").click();
+    harness.run_ok();
+    let seeks = calls(&log);
+    assert_eq!(seeks.len(), 1, "{seeks:?}");
+    assert!(seeks[0].starts_with("seek "), "{seeks:?}");
+
+    // Mute and unmute.
+    button(&harness, "Mute").click();
+    harness.run_ok();
+    assert!(harness.state().playback().muted());
+    button(&harness, "Unmute").click();
+    harness.run_ok();
+    assert!(!harness.state().playback().muted());
+    harness.get_by_role_and_label(Role::Slider, "Volume");
+
+    // Previous restarts the album's first track; play/pause.
+    button(&harness, "Pause").click();
+    harness.run_ok();
+    assert_eq!(harness.state().playback().status(), Status::Paused);
+    button(&harness, "Play").click();
+    harness.run_ok();
+    assert_eq!(harness.state().playback().status(), Status::Playing);
+
+    // The playing track opens its album.
+    button(&harness, "Now playing: Polar Night by Aurora Fields").click();
+    harness.run_ok();
+    let app = harness.state();
+    let Page::Album(id) = app.page() else {
+        panic!("{:?}", app.page());
+    };
+    let album = app.library_view().unwrap().album(id).unwrap();
+    assert_eq!(album.name, "Northern Lights");
+
+    // The queue opens and closes from the player.
+    button(&harness, "Show the queue").click();
+    harness.run_ok();
+    harness.get_by_label("Playing Next");
+    button(&harness, "Hide the queue").click();
+    harness.run_ok();
+    assert!(harness.query_by_label("Playing Next").is_none());
 }

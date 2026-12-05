@@ -4,6 +4,7 @@
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
 
 use image::{ImageFormat, Rgb, RgbImage};
 use lofty::config::WriteOptions;
@@ -181,6 +182,9 @@ struct AlbumSpec {
     genre: &'static str,
     cover: CoverSource,
     hue: f32,
+    /// The day its files were added (written), counted from [`ADDED_EPOCH`]: a larger number is
+    /// newer.
+    added_day: u64,
     /// Track titles; a title may name its own artist as `title|artist`.
     tracks: &'static [&'static str],
 }
@@ -195,6 +199,7 @@ const ALBUMS: &[AlbumSpec] = &[
         genre: "Ambient",
         cover: CoverSource::FolderPng,
         hue: 190.0,
+        added_day: 8,
         tracks: &[
             "Polar Night",
             "Glass Harbour",
@@ -212,6 +217,7 @@ const ALBUMS: &[AlbumSpec] = &[
         genre: "Soul",
         cover: CoverSource::Embedded,
         hue: 330.0,
+        added_day: 12,
         tracks: &["Neon Rain", "Slow Dance", "Taxi Lights", "Last Call"],
     },
     AlbumSpec {
@@ -223,6 +229,7 @@ const ALBUMS: &[AlbumSpec] = &[
         genre: "City Pop",
         cover: CoverSource::FolderJpeg,
         hue: 260.0,
+        added_day: 11,
         tracks: &["夜明けの街", "雨の渋谷", "Summer Breeze", "月の光"],
     },
     AlbumSpec {
@@ -234,6 +241,7 @@ const ALBUMS: &[AlbumSpec] = &[
         genre: "Folk",
         cover: CoverSource::FolderPng,
         hue: 35.0,
+        added_day: 4,
         tracks: &[
             "River Song",
             "Paper Boats",
@@ -251,6 +259,7 @@ const ALBUMS: &[AlbumSpec] = &[
         genre: "Folk",
         cover: CoverSource::Embedded,
         hue: 210.0,
+        added_day: 2,
         tracks: &["Тайга", "Байкал", "Зимняя дорога"],
     },
     AlbumSpec {
@@ -262,6 +271,7 @@ const ALBUMS: &[AlbumSpec] = &[
         genre: "Synthwave",
         cover: CoverSource::FolderPng,
         hue: 15.0,
+        added_day: 9,
         tracks: &["Coastline", "Palm Shadows", "Overdrive", "Golden Hour"],
     },
     AlbumSpec {
@@ -273,6 +283,7 @@ const ALBUMS: &[AlbumSpec] = &[
         genre: "Indie",
         cover: CoverSource::Embedded,
         hue: 140.0,
+        added_day: 6,
         tracks: &["봄비", "한강", "Firefly"],
     },
     AlbumSpec {
@@ -284,6 +295,7 @@ const ALBUMS: &[AlbumSpec] = &[
         genre: "Laïko",
         cover: CoverSource::FolderPng,
         hue: 200.0,
+        added_day: 3,
         tracks: &["Θάλασσα", "Μελτέμι", "Αστέρια"],
     },
     AlbumSpec {
@@ -295,6 +307,7 @@ const ALBUMS: &[AlbumSpec] = &[
         genre: "Jazz",
         cover: CoverSource::FolderJpeg,
         hue: 225.0,
+        added_day: 10,
         tracks: &[
             "Blue in Green|Miles Ahead Quartet",
             "Night Owl|June Carver",
@@ -311,6 +324,7 @@ const ALBUMS: &[AlbumSpec] = &[
         genre: "Pop",
         cover: CoverSource::Embedded,
         hue: 175.0,
+        added_day: 1,
         tracks: &["גלים", "חוף", "Sea Glass"],
     },
     AlbumSpec {
@@ -322,6 +336,7 @@ const ALBUMS: &[AlbumSpec] = &[
         genre: "World",
         cover: CoverSource::FolderPng,
         hue: 28.0,
+        added_day: 7,
         tracks: &["ليالي القمر", "Sandstorm", "Oasis", "Bloom"],
     },
     AlbumSpec {
@@ -333,6 +348,7 @@ const ALBUMS: &[AlbumSpec] = &[
         genre: "Electronic",
         cover: CoverSource::None,
         hue: 290.0,
+        added_day: 5,
         tracks: &["Photosynthesis", "Static Petals", "Voltage"],
     },
 ];
@@ -354,10 +370,35 @@ pub struct FixtureSummary {
     pub first_track: PathBuf,
 }
 
+/// The day the fixture's files were "added" from: 1 January 2026, 00:00 UTC, in seconds since the
+/// Unix epoch. Every generated file gets an explicit modification time after it, so that the
+/// "recently added" order is the same on every run.
+pub const ADDED_EPOCH: u64 = 1_767_225_600;
+
+/// The albums from the most recently added to the oldest, for tests.
+pub const RECENTLY_ADDED: [&str; 4] = [
+    "Midnight Avenue",
+    "東京の夜",
+    "Blue Monday Sessions",
+    "Golden Hour",
+];
+
 /// The name of the first album, for tests.
 pub const FIRST_ALBUM: &str = "Northern Lights";
 /// The name of the album that has no cover, for tests.
 pub const ALBUM_WITHOUT_COVER: &str = "Electric Garden";
+
+/// Sets the modification time of `path` to noon of day `day` after [`ADDED_EPOCH`], less
+/// `earlier` seconds.
+fn set_added(path: &Path, day: u64, earlier: u64) -> Result<(), String> {
+    let seconds = (ADDED_EPOCH + day * 86_400 + 43_200).saturating_sub(earlier);
+    let time = UNIX_EPOCH + Duration::from_secs(seconds);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_modified(time))
+        .map_err(|error| format!("cannot set the time of {}: {error}", path.display()))
+}
 
 /// Writes the fixture library into `root`. With `realistic_lengths`, tracks last a few minutes
 /// (about 20 MB in all); otherwise one or two seconds each.
@@ -415,6 +456,9 @@ pub fn write_library(root: &Path, realistic_lengths: bool) -> Result<FixtureSumm
                     },
                 },
             )?;
+            // Within an album the first track is the newest, so that a list of recent tracks
+            // reads in album order.
+            set_added(&path, album.added_day, u64::from(number))?;
             first_track.get_or_insert(path);
             tracks += 1;
         }
@@ -436,10 +480,12 @@ pub fn write_library(root: &Path, realistic_lengths: bool) -> Result<FixtureSumm
                 picture: None,
             },
         )?;
+        set_added(&path, 0, u64::from(serial))?;
         tracks += 1;
     }
     let broken = root.join("Singles").join("damaged download.mp3");
     std::fs::write(&broken, b"this file is not audio").map_err(|error| error.to_string())?;
+    set_added(&broken, 0, 0)?;
     Ok(FixtureSummary {
         albums: ALBUMS.len(),
         tracks,

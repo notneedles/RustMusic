@@ -417,6 +417,8 @@ pub struct CacheEntry {
 pub struct ScannedFile {
     pub path: PathBuf,
     pub size: u64,
+    /// When the file was last modified, when the system says.
+    pub modified: Option<SystemTime>,
     pub info: ReadResult,
 }
 
@@ -447,7 +449,12 @@ where
     }
     for (index, (path, size, modified)) in found.into_iter().enumerate() {
         let info = cache.read(&path, size, modified);
-        files.push(ScannedFile { path, size, info });
+        files.push(ScannedFile {
+            path,
+            size,
+            modified,
+            info,
+        });
         if progress(index + 1, total).is_break() {
             break;
         }
@@ -594,6 +601,23 @@ mod tests {
             tag.set_title(title.to_owned());
             tag.save_to_path(path, WriteOptions::default()).unwrap();
         }
+    }
+
+    #[test]
+    fn scanned_files_carry_their_modification_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.wav");
+        write_wav(&path, Some("A"));
+        let when = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
+        let files = scan(dir.path(), &TagCache::new(10)).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].modified, Some(when));
     }
 
     #[test]

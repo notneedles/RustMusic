@@ -106,6 +106,11 @@ fn write_settings(paths: &AppPaths, folder: Option<&Path>, theme: Theme) {
     .unwrap();
 }
 
+fn click(harness: &mut Harness<'_, PlayerApp>, label: &str) {
+    harness.get_by_role_and_label(Role::Button, label).click();
+    harness.run_ok();
+}
+
 #[test]
 #[ignore = "renders screenshots; run on demand"]
 fn screenshots() {
@@ -135,70 +140,61 @@ fn screenshots() {
     settle(&mut harness, |app| {
         app.library().is_some() && !app.is_scanning()
     });
-    save(&mut harness, "02-albums");
+    save(&mut harness, "02-home");
 
-    harness
-        .get_by_role_and_label(Role::Button, "Northern Lights")
-        .click();
-    harness.run_ok();
+    click(&mut harness, "Recently Added");
+    settle(&mut harness, |app| app.page() == &Page::RecentlyAdded);
+    save(&mut harness, "03-recently-added");
+
+    click(&mut harness, "Albums");
+    settle(&mut harness, |app| app.page() == &Page::Albums);
+    save(&mut harness, "04-albums");
+
+    click(&mut harness, "Northern Lights");
     settle(&mut harness, |app| matches!(app.page(), Page::Album(_)));
-    save(&mut harness, "03-album");
+    save(&mut harness, "05-album");
 
-    harness
-        .get_by_role_and_label(Role::Button, "Artists")
-        .click();
+    click(&mut harness, "Artists");
     settle(&mut harness, |app| app.page() == &Page::Artists);
-    save(&mut harness, "04-artists");
+    save(&mut harness, "06-artists");
 
-    harness
-        .get_by_role_and_label(Role::Button, "Tracks")
-        .click();
+    // The tracks, with the "more" menu of a row open.
+    click(&mut harness, "Tracks");
     settle(&mut harness, |app| app.page() == &Page::Tracks);
-    save(&mut harness, "05-tracks");
+    click(&mut harness, "More options for Sandstorm");
+    settle(&mut harness, |_| true);
+    save(&mut harness, "07-tracks-menu");
+    harness.key_press(egui::Key::Escape);
+    harness.run_ok();
 
     harness.get_by_role(Role::TextInput).click();
     harness.run_ok();
     harness.get_by_role(Role::TextInput).type_text("night");
     settle(&mut harness, |app| app.search_text() == "night");
-    save(&mut harness, "06-search");
+    save(&mut harness, "08-search");
 
     // Playing, with the queue open.
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     harness.key_press(egui::Key::Backspace);
     harness.run_ok();
-    harness
-        .get_by_role_and_label(Role::Button, "Albums")
-        .click();
-    harness.run_ok();
-    harness
-        .get_by_role_and_label(Role::Button, "Golden Hour")
-        .click();
-    harness.run_ok();
-    harness
-        .get_by_role_and_label(Role::Button, "Play album")
-        .click();
-    harness.run_ok();
+    click(&mut harness, "Albums");
+    click(&mut harness, "Golden Hour");
+    click(&mut harness, "Play album");
     log.lock().unwrap().position = Duration::from_secs(74);
-    harness
-        .get_by_role_and_label(Role::Button, "Show the queue")
-        .click();
+    click(&mut harness, "Show the queue");
     settle(&mut harness, |app| app.playback().current().is_some());
-    save(&mut harness, "07-queue-playing");
+    save(&mut harness, "09-queue-playing");
 
-    harness
-        .get_by_role_and_label(Role::Button, "Hide the queue")
-        .click();
-    harness
-        .get_by_role_and_label(Role::Button, "Settings")
-        .click();
+    click(&mut harness, "Hide the queue");
+    click(&mut harness, "Settings");
     settle(&mut harness, |app| app.page() == &Page::Settings);
-    save(&mut harness, "08-settings");
+    save(&mut harness, "10-settings");
     drop(harness);
 
-    // The albums in the light theme.
+    // The light theme, while playing.
     let light_paths = AppPaths::in_folder(&work.path().join("light-config"));
     write_settings(&light_paths, Some(&music), Theme::Light);
-    let (output, _log) = FakeOutput::with_log();
+    let (output, log) = FakeOutput::with_log();
     let mut harness = make_harness(
         &light_paths,
         Theme::Light,
@@ -208,5 +204,20 @@ fn screenshots() {
     settle(&mut harness, |app| {
         app.library().is_some() && !app.is_scanning()
     });
-    save(&mut harness, "09-albums-light");
+    click(&mut harness, "Albums");
+    click(&mut harness, "Golden Hour");
+    click(&mut harness, "Play album");
+    log.lock().unwrap().position = Duration::from_secs(95);
+    settle(&mut harness, |app| {
+        matches!(app.page(), Page::Album(_)) && app.playback().current().is_some()
+    });
+    save(&mut harness, "13-album-light");
+
+    click(&mut harness, "Albums");
+    settle(&mut harness, |app| app.page() == &Page::Albums);
+    save(&mut harness, "12-albums-light");
+
+    click(&mut harness, "Home");
+    settle(&mut harness, |app| app.page() == &Page::Home);
+    save(&mut harness, "11-home-light");
 }

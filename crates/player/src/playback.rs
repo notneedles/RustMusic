@@ -154,6 +154,24 @@ impl Playback {
         self.start_fresh();
     }
 
+    /// Queues `track` to play right after the current one. With an empty queue, it plays now.
+    pub fn play_next(&mut self, track: Track) {
+        if self.queue.is_empty() {
+            self.play_list(vec![track], 0);
+        } else {
+            self.queue.insert_next(track);
+        }
+    }
+
+    /// Queues `track` after everything else. With an empty queue, it plays now.
+    pub fn add_to_queue(&mut self, track: Track) {
+        if self.queue.is_empty() {
+            self.play_list(vec![track], 0);
+        } else {
+            self.queue.push_back(track);
+        }
+    }
+
     /// Play when paused or stopped, pause when playing.
     pub fn toggle(&mut self) {
         match self.status {
@@ -676,6 +694,66 @@ mod tests {
         assert!(playback.shuffle());
         assert_eq!(playback.current().unwrap().title, "C");
         assert_eq!(playback.queue().upcoming().count(), 3);
+    }
+
+    fn upcoming_titles(playback: &Playback) -> Vec<String> {
+        playback
+            .queue()
+            .upcoming()
+            .map(|track| track.title.clone())
+            .collect()
+    }
+
+    #[test]
+    fn play_next_and_add_to_queue_start_an_empty_queue() {
+        let (mut playback, log) = playback();
+        playback.play_next(track("a", "mp3"));
+        assert_eq!(playback.status(), Status::Playing);
+        assert_eq!(playback.current().unwrap().title, "A");
+        let (mut other, other_log) = self::playback();
+        other.add_to_queue(track("b", "mp3"));
+        assert_eq!(other.current().unwrap().title, "B");
+        assert_eq!(calls(&log), ["start a.mp3"]);
+        assert_eq!(calls(&other_log), ["start b.mp3"]);
+    }
+
+    #[test]
+    fn play_next_and_add_to_queue_do_not_interrupt() {
+        for shuffle in [false, true] {
+            let (mut playback, log) = playback();
+            playback.set_shuffle(shuffle);
+            playback.play_list(tracks(&["a", "b", "c"]), 0);
+            let current = playback.current().unwrap().title.clone();
+            playback.add_to_queue(track("z", "mp3"));
+            playback.play_next(track("x", "mp3"));
+            assert_eq!(calls(&log).len(), 1, "only the first start");
+            assert_eq!(playback.current().unwrap().title, current);
+            let upcoming = upcoming_titles(&playback);
+            assert_eq!(upcoming.len(), 4, "{upcoming:?}");
+            assert_eq!(upcoming.first().map(String::as_str), Some("X"));
+            assert_eq!(upcoming.last().map(String::as_str), Some("Z"));
+            playback.next();
+            assert_eq!(playback.current().unwrap().title, "X");
+            assert_eq!(calls(&log), ["start x.mp3"]);
+        }
+    }
+
+    #[test]
+    fn a_track_added_after_the_queue_ended_plays_with_next() {
+        let (mut playback, log) = playback();
+        playback.play_list(tracks(&["a"]), 0);
+        push_event(&log, OutputEvent::Finished);
+        playback.tick();
+        assert_eq!(playback.status(), Status::Stopped);
+        playback.add_to_queue(track("b", "mp3"));
+        assert_eq!(
+            playback.status(),
+            Status::Stopped,
+            "nothing starts by itself"
+        );
+        playback.next();
+        assert_eq!(playback.current().unwrap().title, "B");
+        assert_eq!(playback.status(), Status::Playing);
     }
 
     #[test]

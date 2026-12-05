@@ -123,11 +123,13 @@ impl SelfTest {
         [
             Some(Page::Albums),
             first_album,
+            Some(Page::Home),
+            Some(Page::RecentlyAdded),
             Some(Page::Artists),
             first_artist,
             Some(Page::Tracks),
             Some(Page::Settings),
-            Some(Page::Albums),
+            Some(Page::Home),
         ]
         .into_iter()
         .flatten()
@@ -180,6 +182,15 @@ impl eframe::App for SelfTest {
             // On the album page: start the first track (it is skipped quietly without a device).
             if let Page::Album(id) = self.app.page().clone() {
                 self.app.play_from(&crate::app::ListId::Album(id), 0);
+            }
+            // And queue the newest track next, as the "more" menu does.
+            if let Some(track) = self
+                .app
+                .library_view()
+                .and_then(|view| view.recent_tracks().next())
+                .cloned()
+            {
+                self.app.play_next(track);
             }
         }
         match pages.get(self.step) {

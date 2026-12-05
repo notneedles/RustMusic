@@ -34,6 +34,13 @@ pub enum Icon {
     Folder,
     Up,
     Search,
+    Home,
+    /// A clock: what was added lately.
+    Recent,
+    /// Three dots: more actions.
+    More,
+    /// A small arrow pointing right, after a heading that opens a page.
+    Chevron,
 }
 
 /// A point of `rect` given in fractions of its size.
@@ -255,6 +262,36 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             painter.rect_filled(tab, CornerRadius::same(2), color);
             painter.rect_filled(body, CornerRadius::same(2), color);
         }
+        Icon::Home => {
+            polygon(
+                painter,
+                rect,
+                &[(0.5, 0.1), (0.92, 0.48), (0.08, 0.48)],
+                color,
+            );
+            let body = Rect::from_min_max(at(rect, 0.2, 0.44), at(rect, 0.8, 0.88));
+            painter.rect_filled(body, CornerRadius::same(2), color);
+        }
+        Icon::Recent => {
+            painter.circle_stroke(at(rect, 0.5, 0.5), rect.width() * 0.38, stroke);
+            polyline(
+                painter,
+                rect,
+                &[(0.5, 0.27), (0.5, 0.52), (0.67, 0.62)],
+                stroke,
+            );
+        }
+        Icon::More => {
+            for x in [0.2, 0.5, 0.8] {
+                painter.circle_filled(at(rect, x, 0.5), rect.width() * 0.08, color);
+            }
+        }
+        Icon::Chevron => polyline(
+            painter,
+            rect,
+            &[(0.36, 0.18), (0.68, 0.5), (0.36, 0.82)],
+            stroke,
+        ),
     }
 }
 
@@ -423,6 +460,20 @@ pub fn paint_shadow(painter: &Painter, rect: Rect, radius: u8, blur: u8, palette
     painter.add(shadow.as_shape(rect, CornerRadius::same(radius)));
 }
 
+/// Paints a floating panel (the sidebar, the queue): a rounded surface with a hairline border
+/// and a soft shadow.
+pub fn paint_panel(painter: &Painter, rect: Rect, palette: &Palette) {
+    let radius = CornerRadius::same(crate::theme::PANEL_RADIUS);
+    paint_shadow(painter, rect, crate::theme::PANEL_RADIUS, 24, palette);
+    painter.rect_filled(rect, radius, palette.surface);
+    painter.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0, palette.separator),
+        StrokeKind::Inside,
+    );
+}
+
 /// Paints a cover in `rect`: the image when it is ready, otherwise a placeholder with a note.
 /// Large covers get a soft shadow; every cover gets a one-pixel inner hairline.
 pub fn paint_cover(ui: &Ui, rect: Rect, cover: Cover, radius: u8) {
@@ -483,26 +534,119 @@ pub fn row_hairline(painter: &Painter, rect: Rect, inset: f32, palette: &Palette
     );
 }
 
-/// A small grey upper-case label (11 pt semibold, a little letter spacing). It is named
-/// `text` as written, so that screen readers and tests see the words, not the capitals.
+/// A small grey heading in sentence case (12 pt semibold), over a group of rows.
 pub fn caption(ui: &mut Ui, text: &str) -> Response {
     let palette = palette(ui);
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        font(Weight::Semibold, 12.0),
+        palette.weak_text,
+    );
+    let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    ui.painter().galley(rect.min, galley, palette.weak_text);
+    response
+}
+
+/// Lays out a small grey upper-case line (10.5 pt semibold, a little letter spacing), the
+/// eyebrow over a card's title, cut to `max_width`.
+pub fn eyebrow(painter: &Painter, text: &str, color: Color32, max_width: f32) -> Arc<Galley> {
     let mut job = egui::text::LayoutJob::default();
     job.append(
         &text.to_uppercase(),
         0.0,
         egui::text::TextFormat {
-            font_id: font(Weight::Semibold, 11.0),
-            extra_letter_spacing: 0.7,
-            color: palette.weak_text,
+            font_id: font(Weight::Semibold, 10.5),
+            extra_letter_spacing: 0.6,
+            color,
             ..Default::default()
         },
     );
-    let galley = ui.painter().layout_job(job);
-    let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
-    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
-    ui.painter().galley(rect.min, galley, palette.weak_text);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_width.max(1.0));
+    painter.layout_job(job)
+}
+
+/// Width of the items of a small menu. Fixed, because a menu measures its contents on its
+/// first frame, when the room it is given is far wider than it needs.
+const MENU_WIDTH: f32 = 196.0;
+
+/// An item of a small menu: a row with `text`, named after it.
+pub fn menu_item(ui: &mut Ui, text: &str) -> Response {
+    let palette = palette(ui);
+    let (rect, response) = ui.allocate_exact_size(vec2(MENU_WIDTH, 28.0), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if response.hovered() {
+            painter.rect_filled(rect, CornerRadius::same(6), palette.selected);
+        }
+        painter.text(
+            pos2(rect.left() + 10.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            text,
+            font(Weight::Regular, 13.5),
+            palette.text,
+        );
+    }
     response
+}
+
+/// A hairline between groups of menu items.
+pub fn menu_separator(ui: &mut Ui) {
+    let palette = palette(ui);
+    let (rect, _) = ui.allocate_exact_size(vec2(MENU_WIDTH, 9.0), Sense::hover());
+    ui.painter().hline(
+        (rect.left() + 8.0)..=(rect.right() - 8.0),
+        rect.center().y,
+        Stroke::new(1.0, palette.separator),
+    );
+}
+
+/// A section heading (17 pt semibold). With a `link` label, it is a button named so, with a
+/// chevron after the text, which opens the page the section comes from.
+pub fn section_heading(ui: &mut Ui, text: &str, link: Option<&str>) -> Response {
+    let opens = link.is_some();
+    let palette = palette(ui);
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        font(Weight::Semibold, 17.0),
+        Color32::PLACEHOLDER,
+    );
+    let chevron = if opens { 18.0 } else { 0.0 };
+    let size = vec2(galley.size().x + chevron, galley.size().y.max(24.0));
+    let sense = if opens {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    let (role, name) = match link {
+        Some(label) => (Role::Button, label),
+        None => (Role::Label, text),
+    };
+    response.widget_info(|| WidgetInfo::labeled(role, true, name));
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let colour = if opens && response.hovered() {
+            palette.accent_text
+        } else {
+            palette.text
+        };
+        let top = rect.center().y - galley.size().y / 2.0;
+        painter.galley(pos2(rect.left(), top), galley, colour);
+        if opens {
+            let icon = Rect::from_center_size(
+                pos2(rect.right() - 7.0, rect.center().y + 1.0),
+                Vec2::splat(13.0),
+            );
+            paint_icon(painter, icon, Icon::Chevron, palette.weak_text);
+        }
+    }
+    if opens {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
 }
 
 /// A thin rounded progress line with a knob that shows on hover or drag. `value` is changed
