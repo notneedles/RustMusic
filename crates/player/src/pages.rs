@@ -1858,7 +1858,7 @@ impl PlayerApp {
             |ui| {
                 let field = ui.add(
                     egui::TextEdit::singleline(&mut self.search)
-                        .id(Id::new("search-field"))
+                        .id(Id::unique("search-field"))
                         .hint_text("Artists, albums and tracks")
                         .font(font(Weight::Regular, 17.0))
                         // The text sits at the top of the space inside this margin: the top
