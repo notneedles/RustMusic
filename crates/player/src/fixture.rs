@@ -494,6 +494,62 @@ pub fn write_library(root: &Path, realistic_lengths: bool) -> Result<FixtureSumm
     })
 }
 
+/// The album of [`write_long_album`].
+pub const LONG_ALBUM: &str = "Night Shift";
+/// Its tracks.
+const LONG_ALBUM_TRACKS: &[&str] = &[
+    "Clocking In",
+    "Fluorescent",
+    "Vending Machine",
+    "Second Coffee",
+    "Loading Dock",
+    "Quiet Floor",
+    "Security Round",
+    "3 A.M.",
+    "Break Room Radio",
+    "Forklift Waltz",
+    "Night Bus",
+    "Empty Car Park",
+    "Dawn Patrol",
+    "Shift Change",
+    "Clocking Out",
+    "Morning, Finally",
+];
+
+/// Writes one more album into `root`, long enough (16 tracks) for its page to scroll in a
+/// usual window, for the screenshots and the tests of scrolling. Its files are older than the
+/// other albums'. Returns the number of tracks written.
+pub fn write_long_album(root: &Path, realistic_lengths: bool) -> Result<usize, String> {
+    let folder = root.join("Harbour Lights").join(LONG_ALBUM);
+    let bytes = cover_bytes(285.0, ALBUMS.len(), 300, ImageFormat::Png)?;
+    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    std::fs::write(folder.join("cover.png"), bytes).map_err(|error| error.to_string())?;
+    for (index, title) in LONG_ALBUM_TRACKS.iter().enumerate() {
+        let number = u32::try_from(index).unwrap_or(0) + 1;
+        let path = folder.join(format!("{number:02}.wav"));
+        write_track(
+            &path,
+            &TrackSpec {
+                title,
+                artist: "Harbour Lights",
+                album: LONG_ALBUM,
+                album_artist: Some("Harbour Lights"),
+                number,
+                year: 2012,
+                genre: "Chillout",
+                seconds: if realistic_lengths {
+                    150 + (number * 29) % 160
+                } else {
+                    1
+                },
+                picture: None,
+            },
+        )?;
+        set_added(&path, 1, u64::from(number))?;
+    }
+    Ok(LONG_ALBUM_TRACKS.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

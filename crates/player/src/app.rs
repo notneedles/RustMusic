@@ -339,6 +339,11 @@ pub struct PlayerApp {
     pub(crate) sidebar_rect: Option<egui::Rect>,
     /// Where the queue panel was drawn in the last frame, if it was.
     pub(crate) queue_rect: Option<egui::Rect>,
+    /// The page area between the panels, its side margin, and where the page's scroll area
+    /// was, in the last frame drawn.
+    pub(crate) page_area: Option<egui::Rect>,
+    pub(crate) page_margin: f32,
+    pub(crate) page_scroll_rect: Option<egui::Rect>,
     /// Looking for new versions and installing them.
     pub(crate) updates: Updates,
 }
@@ -421,6 +426,9 @@ impl PlayerApp {
             queue_drag: None,
             sidebar_rect: None,
             queue_rect: None,
+            page_area: None,
+            page_margin: 0.0,
+            page_scroll_rect: None,
             updates: Updates::new(options.updates_allowed, Instant::now()),
         };
         if let Some(warning) = warning {
@@ -574,6 +582,16 @@ impl PlayerApp {
     /// Where the sidebar was drawn in the last frame (none on the welcome screen).
     pub fn sidebar_rect(&self) -> Option<egui::Rect> {
         self.sidebar_rect
+    }
+
+    /// The page area between the panels in the last frame (none on the welcome screen).
+    pub fn page_area(&self) -> Option<egui::Rect> {
+        self.page_area
+    }
+
+    /// Where the scroll area of the page was in the last frame, if the page has one.
+    pub fn page_scroll_rect(&self) -> Option<egui::Rect> {
+        self.page_scroll_rect
     }
 
     /// Where the queue panel was drawn in the last frame, if it is open.
@@ -1154,6 +1172,8 @@ impl PlayerApp {
 
         self.sidebar_rect = None;
         self.queue_rect = None;
+        self.page_area = None;
+        self.page_scroll_rect = None;
         if self.library.is_none() && self.loader.is_none() {
             self.welcome(ui);
         } else {

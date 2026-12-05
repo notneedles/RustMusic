@@ -505,7 +505,7 @@ impl PlayerApp {
         let palette = widgets::palette(ui);
         let margin = layout::page_margin(ui.available_rect_before_wrap().width());
         let side = margin as i8;
-        egui::CentralPanel::default()
+        let shown = egui::CentralPanel::default()
             .frame(Frame::new().fill(palette.background).inner_margin(Margin {
                 left: side,
                 right: side,
@@ -513,14 +513,16 @@ impl PlayerApp {
                 bottom: 0,
             }))
             .show(ui, |ui| {
-                // The album page paints the colour of its cover behind its header.
-                if let Page::Album(id) = &self.page
-                    && let Some(colour) = self.covers.colour(id)
-                {
-                    paint_header_gradient(ui, colour, margin);
+                self.page_margin = margin;
+                // A detail page (an album, an artist) scrolls as one piece from the top of the
+                // page area; its back and rescan buttons float over it. The other pages keep
+                // their title row above their scroll area.
+                let detail = matches!(self.page, Page::Album(_) | Page::Artist(_));
+                let inner = ui.max_rect();
+                if !detail {
+                    self.top_bar(ui);
+                    ui.add_space(10.0);
                 }
-                self.top_bar(ui);
-                ui.add_space(10.0);
                 let Some(library) = self.library.clone() else {
                     ui.add_space(40.0);
                     ui.vertical_centered(|ui| {
@@ -549,9 +551,81 @@ impl PlayerApp {
                     Page::Album(id) => self.album_page(ui, &library, &id),
                     Page::Artist(id) => self.artist_page(ui, &library, &id),
                 }
-            })
-            .response
-            .rect
+                if detail {
+                    self.floating_page_buttons(ui, inner);
+                }
+            });
+        let area = shown.response.rect;
+        self.page_area = Some(area);
+        area
+    }
+
+    /// How a page's scroll area reaches the edges of the page area: past the side margins (which
+    /// become padding inside it, so its bar is at the edge of the page, clear of the rows), and
+    /// on a detail page also up to the top of the page area, with the title row's room as
+    /// padding (and no fade at the top, where nothing is above). Returns the reach, the padding
+    /// and whether it is a detail page.
+    fn page_reach(&self) -> (Margin, Margin, bool) {
+        let side = self.page_margin.round() as i8;
+        let detail = matches!(self.page, Page::Album(_) | Page::Artist(_));
+        let up = if detail { PAGE_TOP } else { 0 };
+        // The title row (48 points) and the space under it (10), as on the other pages.
+        let padding_top = if detail { PAGE_TOP + 58 } else { 0 };
+        (
+            Margin {
+                left: side,
+                right: side,
+                top: up,
+                bottom: 0,
+            },
+            Margin {
+                left: side,
+                right: side,
+                top: padding_top,
+                bottom: 0,
+            },
+            detail,
+        )
+    }
+
+    /// The back and rescan buttons of a detail page: round buttons floating over the page at
+    /// the top left and top right of `inner` (the page area inside its margins), where the
+    /// title row has them on the other pages, so they stay at hand while the page scrolls.
+    fn floating_page_buttons(&mut self, ui: &Ui, inner: Rect) {
+        let size = 34.0;
+        // Where the 48-point title row centres its 34-point buttons.
+        let top = inner.top() + (48.0 - size) / 2.0;
+        let mut back = false;
+        let mut rescan = false;
+        if !self.history.is_empty() {
+            egui::Area::new(Id::unique("floating-back"))
+                .order(egui::Order::Middle)
+                .fixed_pos(pos2(inner.left(), top))
+                .show(ui.ctx(), |ui| {
+                    back = widgets::floating_icon_button(ui, Icon::Back, "Back", size).clicked();
+                });
+        }
+        let scanning = self.loader.is_some();
+        egui::Area::new(Id::unique("floating-rescan"))
+            .order(egui::Order::Middle)
+            .fixed_pos(pos2(inner.right() - size, top))
+            .show(ui.ctx(), |ui| {
+                ui.add_enabled_ui(!scanning, |ui| {
+                    rescan = widgets::floating_icon_button(
+                        ui,
+                        Icon::Rescan,
+                        "Rescan the music folder",
+                        size,
+                    )
+                    .clicked();
+                });
+            });
+        if back {
+            self.back();
+        }
+        if rescan {
+            self.rescan();
+        }
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
@@ -615,41 +689,49 @@ impl PlayerApp {
             return;
         }
         let mut open: Option<Page> = None;
-        ScrollArea::vertical()
-            .id_salt("home")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.add_space(4.0);
-                let albums: Vec<&Album> = library.recent_albums().take(HOME_ALBUMS).collect();
-                if !albums.is_empty() {
-                    if section_link(ui, "Recently Added", "Show all recently added albums") {
-                        open = Some(Page::RecentlyAdded);
+        let reach = self.page_reach();
+        let scrolled = widgets::edge_scroll(ui, reach.0, reach.1, |ui, margin| {
+            if reach.2 {
+                ui.spacing_mut().scroll.fade.strength = 0.0;
+            }
+            ScrollArea::vertical()
+                .id_salt("home")
+                .auto_shrink([false, false])
+                .content_margin(margin)
+                .show(ui, |ui| {
+                    ui.add_space(4.0);
+                    let albums: Vec<&Album> = library.recent_albums().take(HOME_ALBUMS).collect();
+                    if !albums.is_empty() {
+                        if section_link(ui, "Recently Added", "Show all recently added albums") {
+                            open = Some(Page::RecentlyAdded);
+                        }
+                        ui.add_space(12.0);
+                        self.album_shelf(ui, &albums);
+                        ui.add_space(18.0);
                     }
-                    ui.add_space(12.0);
-                    self.album_shelf(ui, &albums);
-                    ui.add_space(18.0);
-                }
 
-                if section_link(ui, "Tracks", "Show all tracks") {
-                    open = Some(Page::Tracks);
-                }
-                ui.add_space(8.0);
-                self.track_shelf(ui, library);
-                ui.add_space(36.0);
+                    if section_link(ui, "Tracks", "Show all tracks") {
+                        open = Some(Page::Tracks);
+                    }
+                    ui.add_space(8.0);
+                    self.track_shelf(ui, library);
+                    ui.add_space(36.0);
 
-                let artists: Vec<(&Artist, &Album)> =
-                    library.recent_artists().take(HOME_ARTISTS).collect();
-                if !artists.is_empty() {
-                    if section_link(ui, "Artists", "Show all artists") {
-                        open = Some(Page::Artists);
+                    let artists: Vec<(&Artist, &Album)> =
+                        library.recent_artists().take(HOME_ARTISTS).collect();
+                    if !artists.is_empty() {
+                        if section_link(ui, "Artists", "Show all artists") {
+                            open = Some(Page::Artists);
+                        }
+                        ui.add_space(14.0);
+                        if let Some(id) = self.artist_shelf(ui, &artists) {
+                            open = Some(Page::Artist(id));
+                        }
                     }
-                    ui.add_space(14.0);
-                    if let Some(id) = self.artist_shelf(ui, &artists) {
-                        open = Some(Page::Artist(id));
-                    }
-                }
-                ui.add_space(BOTTOM_ROOM);
-            });
+                    ui.add_space(BOTTOM_ROOM);
+                })
+        });
+        self.page_scroll_rect = Some(scrolled.inner_rect);
         if let Some(page) = open {
             self.open(page);
         }
@@ -855,16 +937,24 @@ impl PlayerApp {
             );
             return;
         }
-        ScrollArea::vertical()
-            .id_salt(salt)
-            .auto_shrink([false, false])
-            .show_viewport(ui, |ui, viewport| {
-                let grid = Grid::new(ui.available_width(), albums.len());
-                ui.set_height(grid.height() + 8.0 + BOTTOM_ROOM);
-                let origin = ui.max_rect().min + vec2(0.0, 8.0);
-                let rows = grid.visible_rows(viewport.min.y, viewport.max.y);
-                self.album_cards(ui, albums, origin, &grid, rows);
-            });
+        let reach = self.page_reach();
+        let scrolled = widgets::edge_scroll(ui, reach.0, reach.1, |ui, margin| {
+            if reach.2 {
+                ui.spacing_mut().scroll.fade.strength = 0.0;
+            }
+            ScrollArea::vertical()
+                .id_salt(salt)
+                .auto_shrink([false, false])
+                .content_margin(margin)
+                .show_viewport(ui, |ui, viewport| {
+                    let grid = Grid::new(ui.available_width(), albums.len());
+                    ui.set_height(grid.height() + 8.0 + BOTTOM_ROOM);
+                    let origin = ui.max_rect().min + vec2(0.0, 8.0);
+                    let rows = grid.visible_rows(viewport.min.y, viewport.max.y);
+                    self.album_cards(ui, albums, origin, &grid, rows);
+                })
+        });
+        self.page_scroll_rect = Some(scrolled.inner_rect);
     }
 
     /// Draws the cards of `rows` of a grid whose top left corner is `origin`.
@@ -945,40 +1035,53 @@ impl PlayerApp {
         };
         let list = ListId::Album(album.id.clone());
         let mut header = HeaderAction::default();
-        ScrollArea::vertical()
-            .id_salt(("album-page", id))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.add_space(6.0);
-                header = self.album_header(ui, album);
-                ui.add_space(30.0);
-                // A hairline above the first row; each row draws the one under it.
-                let palette = widgets::palette(ui);
-                let width = ui.available_width();
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let (line, _) = ui.allocate_exact_size(vec2(width, 1.0), Sense::hover());
-                // Like the lines under the rows: inside the rows' fills.
-                let (start, end) = layout::hairline_span(line.left(), line.right(), 0.0);
-                ui.painter().hline(
-                    start..=end,
-                    line.center().y,
-                    Stroke::new(1.0, palette.separator),
-                );
-                for (index, track) in album.tracks.iter().enumerate() {
-                    let (rect, _) =
-                        ui.allocate_exact_size(vec2(width, ALBUM_ROW_HEIGHT), Sense::hover());
-                    self.track_row(
-                        ui,
-                        rect,
-                        &list,
-                        index,
-                        track,
-                        RowKind::Album,
-                        Some(album.artist.as_str()),
+        let reach = self.page_reach();
+        let scrolled = widgets::edge_scroll(ui, reach.0, reach.1, |ui, margin| {
+            if reach.2 {
+                ui.spacing_mut().scroll.fade.strength = 0.0;
+            }
+            ScrollArea::vertical()
+                .id_salt(("album-page", id))
+                .auto_shrink([false, false])
+                .content_margin(margin)
+                .show(ui, |ui| {
+                    // The colour of the cover behind the header, from the top of the page; it
+                    // scrolls away with the header.
+                    if let Some(colour) = self.covers.colour(id) {
+                        paint_header_gradient(ui, colour, self.page_margin, f32::from(reach.1.top));
+                    }
+                    ui.add_space(6.0);
+                    header = self.album_header(ui, album);
+                    ui.add_space(30.0);
+                    // A hairline above the first row; each row draws the one under it.
+                    let palette = widgets::palette(ui);
+                    let width = ui.available_width();
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let (line, _) = ui.allocate_exact_size(vec2(width, 1.0), Sense::hover());
+                    // Like the lines under the rows: inside the rows' fills.
+                    let (start, end) = layout::hairline_span(line.left(), line.right(), 0.0);
+                    ui.painter().hline(
+                        start..=end,
+                        line.center().y,
+                        Stroke::new(1.0, palette.separator),
                     );
-                }
-                ui.add_space(BOTTOM_ROOM);
-            });
+                    for (index, track) in album.tracks.iter().enumerate() {
+                        let (rect, _) =
+                            ui.allocate_exact_size(vec2(width, ALBUM_ROW_HEIGHT), Sense::hover());
+                        self.track_row(
+                            ui,
+                            rect,
+                            &list,
+                            index,
+                            track,
+                            RowKind::Album,
+                            Some(album.artist.as_str()),
+                        );
+                    }
+                    ui.add_space(BOTTOM_ROOM);
+                })
+        });
+        self.page_scroll_rect = Some(scrolled.inner_rect);
         if header.play {
             self.play_from(&list, 0);
         }
@@ -1501,27 +1604,35 @@ impl PlayerApp {
 
         let order = self.sorted_tracks();
         let list = ListId::AllTracks;
-        ScrollArea::vertical()
-            .id_salt("tracks-table")
-            .auto_shrink([false, false])
-            .show_viewport(ui, |ui, viewport| {
-                ui.set_height(ROW_HEIGHT * order.len() as f32 + BOTTOM_ROOM);
-                let origin = ui.max_rect().min;
-                let row_width = ui.available_width();
-                for position in
-                    visible_rows(viewport.min.y, viewport.max.y, ROW_HEIGHT, order.len())
-                {
-                    let Some(track) = order.get(position).and_then(|&index| tracks.get(index))
-                    else {
-                        continue;
-                    };
-                    let rect = Rect::from_min_size(
-                        origin + vec2(0.0, position as f32 * ROW_HEIGHT),
-                        vec2(row_width, ROW_HEIGHT),
-                    );
-                    self.track_row(ui, rect, &list, position, track, RowKind::Table, None);
-                }
-            });
+        let reach = self.page_reach();
+        let scrolled = widgets::edge_scroll(ui, reach.0, reach.1, |ui, margin| {
+            if reach.2 {
+                ui.spacing_mut().scroll.fade.strength = 0.0;
+            }
+            ScrollArea::vertical()
+                .id_salt("tracks-table")
+                .auto_shrink([false, false])
+                .content_margin(margin)
+                .show_viewport(ui, |ui, viewport| {
+                    ui.set_height(ROW_HEIGHT * order.len() as f32 + BOTTOM_ROOM);
+                    let origin = ui.max_rect().min;
+                    let row_width = ui.available_width();
+                    for position in
+                        visible_rows(viewport.min.y, viewport.max.y, ROW_HEIGHT, order.len())
+                    {
+                        let Some(track) = order.get(position).and_then(|&index| tracks.get(index))
+                        else {
+                            continue;
+                        };
+                        let rect = Rect::from_min_size(
+                            origin + vec2(0.0, position as f32 * ROW_HEIGHT),
+                            vec2(row_width, ROW_HEIGHT),
+                        );
+                        self.track_row(ui, rect, &list, position, track, RowKind::Table, None);
+                    }
+                })
+        });
+        self.page_scroll_rect = Some(scrolled.inner_rect);
     }
 
     // ----- Artists -----
@@ -1536,26 +1647,34 @@ impl PlayerApp {
             return;
         }
         let mut open = None;
-        ScrollArea::vertical()
-            .id_salt("artists-grid")
-            .auto_shrink([false, false])
-            .show_viewport(ui, |ui, viewport| {
-                let grid = Grid::with_cells(ui.available_width(), artists.len(), 170.0, 130.0);
-                ui.set_height(grid.height() + 8.0 + BOTTOM_ROOM);
-                let origin = ui.max_rect().min + vec2(0.0, 8.0);
-                let rows = grid.visible_rows(viewport.min.y, viewport.max.y);
-                let first = rows.start * grid.columns;
-                let last = (rows.end * grid.columns).min(artists.len());
-                for index in first..last {
-                    let Some(artist) = artists.get(index) else {
-                        continue;
-                    };
-                    let rect = grid.card_rect(origin, index);
-                    if self.artist_card(ui, rect, library, artist).clicked() {
-                        open = Some(artist.id.clone());
+        let reach = self.page_reach();
+        let scrolled = widgets::edge_scroll(ui, reach.0, reach.1, |ui, margin| {
+            if reach.2 {
+                ui.spacing_mut().scroll.fade.strength = 0.0;
+            }
+            ScrollArea::vertical()
+                .id_salt("artists-grid")
+                .auto_shrink([false, false])
+                .content_margin(margin)
+                .show_viewport(ui, |ui, viewport| {
+                    let grid = Grid::with_cells(ui.available_width(), artists.len(), 170.0, 130.0);
+                    ui.set_height(grid.height() + 8.0 + BOTTOM_ROOM);
+                    let origin = ui.max_rect().min + vec2(0.0, 8.0);
+                    let rows = grid.visible_rows(viewport.min.y, viewport.max.y);
+                    let first = rows.start * grid.columns;
+                    let last = (rows.end * grid.columns).min(artists.len());
+                    for index in first..last {
+                        let Some(artist) = artists.get(index) else {
+                            continue;
+                        };
+                        let rect = grid.card_rect(origin, index);
+                        if self.artist_card(ui, rect, library, artist).clicked() {
+                            open = Some(artist.id.clone());
+                        }
                     }
-                }
-            });
+                })
+        });
+        self.page_scroll_rect = Some(scrolled.inner_rect);
         if let Some(id) = open {
             self.open(Page::Artist(id));
         }
@@ -1674,79 +1793,87 @@ impl PlayerApp {
             return;
         };
         let mut play = false;
-        ScrollArea::vertical()
-            .id_salt(("artist-page", id))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.add_space(6.0);
-                ui.horizontal_top(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(168.0), Sense::hover());
-                    self.paint_artist_picture(
-                        ui,
-                        rect,
-                        &artist.name,
-                        library.artist_picture(&artist.id),
-                    );
-                    ui.add_space(26.0);
-                    ui.vertical(|ui| {
-                        ui.add_space(34.0);
-                        widgets::caption(ui, "Artist");
-                        ui.add_space(2.0);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(formats::visual_order(&artist.name))
-                                    .font(font(Weight::Display, 34.0))
-                                    .extra_letter_spacing(-0.5),
-                            )
-                            .wrap(),
+        let reach = self.page_reach();
+        let scrolled = widgets::edge_scroll(ui, reach.0, reach.1, |ui, margin| {
+            if reach.2 {
+                ui.spacing_mut().scroll.fade.strength = 0.0;
+            }
+            ScrollArea::vertical()
+                .id_salt(("artist-page", id))
+                .auto_shrink([false, false])
+                .content_margin(margin)
+                .show(ui, |ui| {
+                    ui.add_space(6.0);
+                    ui.horizontal_top(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(168.0), Sense::hover());
+                        self.paint_artist_picture(
+                            ui,
+                            rect,
+                            &artist.name,
+                            library.artist_picture(&artist.id),
                         );
-                        let tracks = artist
-                            .albums
-                            .iter()
-                            .map(|album| album.track_count)
-                            .sum::<usize>()
-                            + artist.loose_tracks.len();
-                        ui.label(
-                            RichText::new(format!(
-                                "{} · {}",
-                                count(artist.album_count, "album", "albums"),
-                                count(tracks, "track", "tracks")
-                            ))
-                            .size(13.0)
-                            .color(palette.weak_text),
-                        );
-                        ui.add_space(14.0);
-                        if widgets::pill_button(ui, Some(Icon::Play), "Play", "Play all", true)
-                            .clicked()
-                        {
-                            play = true;
-                        }
+                        ui.add_space(26.0);
+                        ui.vertical(|ui| {
+                            ui.add_space(34.0);
+                            widgets::caption(ui, "Artist");
+                            ui.add_space(2.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(formats::visual_order(&artist.name))
+                                        .font(font(Weight::Display, 34.0))
+                                        .extra_letter_spacing(-0.5),
+                                )
+                                .wrap(),
+                            );
+                            let tracks = artist
+                                .albums
+                                .iter()
+                                .map(|album| album.track_count)
+                                .sum::<usize>()
+                                + artist.loose_tracks.len();
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} · {}",
+                                    count(artist.album_count, "album", "albums"),
+                                    count(tracks, "track", "tracks")
+                                ))
+                                .size(13.0)
+                                .color(palette.weak_text),
+                            );
+                            ui.add_space(14.0);
+                            if widgets::pill_button(ui, Some(Icon::Play), "Play", "Play all", true)
+                                .clicked()
+                            {
+                                play = true;
+                            }
+                        });
                     });
-                });
-                if !artist.albums.is_empty() {
-                    ui.add_space(30.0);
-                    section_title(ui, "Albums");
-                    let albums: Vec<&Album> = artist.albums.iter().collect();
-                    let grid = Grid::new(ui.available_width(), albums.len());
-                    let (rect, _) = ui.allocate_exact_size(
-                        vec2(ui.available_width(), grid.height()),
-                        Sense::hover(),
-                    );
-                    self.album_cards(ui, &albums, rect.min, &grid, 0..grid.rows);
-                }
-                if !artist.loose_tracks.is_empty() {
-                    ui.add_space(30.0);
-                    section_title(ui, "Tracks without an album");
-                    let list = ListId::ArtistLoose(artist.id.clone());
-                    for (index, track) in artist.loose_tracks.iter().enumerate() {
-                        let width = ui.available_width();
-                        let (rect, _) =
-                            ui.allocate_exact_size(vec2(width, TALL_ROW_HEIGHT), Sense::hover());
-                        self.track_row(ui, rect, &list, index, track, RowKind::Simple, None);
+                    if !artist.albums.is_empty() {
+                        ui.add_space(30.0);
+                        section_title(ui, "Albums");
+                        let albums: Vec<&Album> = artist.albums.iter().collect();
+                        let grid = Grid::new(ui.available_width(), albums.len());
+                        let (rect, _) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), grid.height()),
+                            Sense::hover(),
+                        );
+                        self.album_cards(ui, &albums, rect.min, &grid, 0..grid.rows);
                     }
-                }
-                ui.add_space(BOTTOM_ROOM);
-            });
+                    if !artist.loose_tracks.is_empty() {
+                        ui.add_space(30.0);
+                        section_title(ui, "Tracks without an album");
+                        let list = ListId::ArtistLoose(artist.id.clone());
+                        for (index, track) in artist.loose_tracks.iter().enumerate() {
+                            let width = ui.available_width();
+                            let (rect, _) = ui
+                                .allocate_exact_size(vec2(width, TALL_ROW_HEIGHT), Sense::hover());
+                            self.track_row(ui, rect, &list, index, track, RowKind::Simple, None);
+                        }
+                    }
+                    ui.add_space(BOTTOM_ROOM);
+                })
+        });
+        self.page_scroll_rect = Some(scrolled.inner_rect);
         if play {
             self.play_from(&ListId::Artist(artist.id.clone()), 0);
         }
@@ -1777,67 +1904,75 @@ impl PlayerApp {
             return;
         }
         let mut open = None;
-        ScrollArea::vertical()
-            .id_salt("search-results")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if !result.artists.is_empty() {
-                    section_title(ui, &format!("Artists ({})", result.artists.len()));
-                    for artist in result.artists.iter().take(SEARCH_ARTISTS) {
-                        let width = ui.available_width();
-                        let (rect, _) =
-                            ui.allocate_exact_size(vec2(width, TALL_ROW_HEIGHT), Sense::hover());
-                        if self.artist_row(ui, rect, library, artist).clicked() {
-                            open = Some(Page::Artist(artist.id.clone()));
+        let reach = self.page_reach();
+        let scrolled = widgets::edge_scroll(ui, reach.0, reach.1, |ui, margin| {
+            if reach.2 {
+                ui.spacing_mut().scroll.fade.strength = 0.0;
+            }
+            ScrollArea::vertical()
+                .id_salt("search-results")
+                .auto_shrink([false, false])
+                .content_margin(margin)
+                .show(ui, |ui| {
+                    if !result.artists.is_empty() {
+                        section_title(ui, &format!("Artists ({})", result.artists.len()));
+                        for artist in result.artists.iter().take(SEARCH_ARTISTS) {
+                            let width = ui.available_width();
+                            let (rect, _) = ui
+                                .allocate_exact_size(vec2(width, TALL_ROW_HEIGHT), Sense::hover());
+                            if self.artist_row(ui, rect, library, artist).clicked() {
+                                open = Some(Page::Artist(artist.id.clone()));
+                            }
+                        }
+                        ui.add_space(26.0);
+                    }
+                    if !result.albums.is_empty() {
+                        section_title(ui, &format!("Albums ({})", result.albums.len()));
+                        // The albums of the library, so that their covers are shared with the grid.
+                        let albums: Vec<&Album> = result
+                            .albums
+                            .iter()
+                            .take(SEARCH_ALBUMS)
+                            .filter_map(|album| library.album(&album.id))
+                            .collect();
+                        let grid = Grid::new(ui.available_width(), albums.len());
+                        let (rect, _) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), grid.height()),
+                            Sense::hover(),
+                        );
+                        self.album_cards(ui, &albums, rect.min, &grid, 0..grid.rows);
+                        ui.add_space(26.0);
+                    }
+                    if !result.tracks.is_empty() {
+                        section_title(ui, &format!("Tracks ({})", result.tracks.len()));
+                        for (index, track) in result.tracks.iter().take(SEARCH_TRACKS).enumerate() {
+                            let width = ui.available_width();
+                            let (rect, _) = ui
+                                .allocate_exact_size(vec2(width, TALL_ROW_HEIGHT), Sense::hover());
+                            self.track_row(
+                                ui,
+                                rect,
+                                &ListId::Search,
+                                index,
+                                track,
+                                RowKind::Simple,
+                                None,
+                            );
+                        }
+                        if result.tracks.len() > SEARCH_TRACKS {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Showing the first {SEARCH_TRACKS} of {} tracks.",
+                                    group_thousands(result.tracks.len())
+                                ))
+                                .color(palette.weak_text),
+                            );
                         }
                     }
-                    ui.add_space(26.0);
-                }
-                if !result.albums.is_empty() {
-                    section_title(ui, &format!("Albums ({})", result.albums.len()));
-                    // The albums of the library, so that their covers are shared with the grid.
-                    let albums: Vec<&Album> = result
-                        .albums
-                        .iter()
-                        .take(SEARCH_ALBUMS)
-                        .filter_map(|album| library.album(&album.id))
-                        .collect();
-                    let grid = Grid::new(ui.available_width(), albums.len());
-                    let (rect, _) = ui.allocate_exact_size(
-                        vec2(ui.available_width(), grid.height()),
-                        Sense::hover(),
-                    );
-                    self.album_cards(ui, &albums, rect.min, &grid, 0..grid.rows);
-                    ui.add_space(26.0);
-                }
-                if !result.tracks.is_empty() {
-                    section_title(ui, &format!("Tracks ({})", result.tracks.len()));
-                    for (index, track) in result.tracks.iter().take(SEARCH_TRACKS).enumerate() {
-                        let width = ui.available_width();
-                        let (rect, _) =
-                            ui.allocate_exact_size(vec2(width, TALL_ROW_HEIGHT), Sense::hover());
-                        self.track_row(
-                            ui,
-                            rect,
-                            &ListId::Search,
-                            index,
-                            track,
-                            RowKind::Simple,
-                            None,
-                        );
-                    }
-                    if result.tracks.len() > SEARCH_TRACKS {
-                        ui.label(
-                            RichText::new(format!(
-                                "Showing the first {SEARCH_TRACKS} of {} tracks.",
-                                group_thousands(result.tracks.len())
-                            ))
-                            .color(palette.weak_text),
-                        );
-                    }
-                }
-                ui.add_space(BOTTOM_ROOM);
-            });
+                    ui.add_space(BOTTOM_ROOM);
+                })
+        });
+        self.page_scroll_rect = Some(scrolled.inner_rect);
         if let Some(page) = open {
             self.open(page);
         }
@@ -1942,190 +2077,198 @@ impl PlayerApp {
         let mut check_update = false;
         let mut restart = false;
         let mut open_releases = false;
-        ScrollArea::vertical()
-            .id_salt("settings")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.set_max_width(680.0);
-                ui.add_space(6.0);
-                settings_group(ui, &palette, "Music folder", |ui| {
-                    let folder = self.settings.music_folder.as_ref().map_or_else(
-                        || "None chosen".to_owned(),
-                        |path| path.display().to_string(),
-                    );
-                    ui.label(RichText::new(folder).font(font(Weight::Medium, 14.5)));
-                    let lib = &library.loaded.library;
-                    ui.label(
-                        RichText::new(format!(
-                            "{} in {} by {}",
-                            count(lib.tracks.len(), "track", "tracks"),
-                            count(lib.albums.len(), "album", "albums"),
-                            count(lib.artists.len(), "artist", "artists")
-                        ))
-                        .size(13.0)
-                        .color(palette.weak_text),
-                    );
-                    let skipped = library.loaded.skipped.len();
-                    if skipped > 0 {
-                        group_hairline(ui, &palette);
-                        if ui
-                            .add(egui::Link::new(
-                                RichText::new(count(
-                                    skipped,
-                                    "file could not be read",
-                                    "files could not be read",
-                                ))
-                                .color(palette.accent_text),
+        let reach = self.page_reach();
+        let scrolled = widgets::edge_scroll(ui, reach.0, reach.1, |ui, margin| {
+            if reach.2 {
+                ui.spacing_mut().scroll.fade.strength = 0.0;
+            }
+            ScrollArea::vertical()
+                .id_salt("settings")
+                .auto_shrink([false, false])
+                .content_margin(margin)
+                .show(ui, |ui| {
+                    ui.set_max_width(680.0);
+                    ui.add_space(6.0);
+                    settings_group(ui, &palette, "Music folder", |ui| {
+                        let folder = self.settings.music_folder.as_ref().map_or_else(
+                            || "None chosen".to_owned(),
+                            |path| path.display().to_string(),
+                        );
+                        ui.label(RichText::new(folder).font(font(Weight::Medium, 14.5)));
+                        let lib = &library.loaded.library;
+                        ui.label(
+                            RichText::new(format!(
+                                "{} in {} by {}",
+                                count(lib.tracks.len(), "track", "tracks"),
+                                count(lib.albums.len(), "album", "albums"),
+                                count(lib.artists.len(), "artist", "artists")
                             ))
-                            .clicked()
-                        {
-                            show_skipped = true;
-                        }
-                    }
-                    group_hairline(ui, &palette);
-                    ui.horizontal(|ui| {
-                        if ui.button("Change folder…").clicked() {
-                            change_folder = true;
-                        }
-                        ui.add_enabled_ui(self.loader.is_none(), |ui| {
-                            if ui.button("Rescan").clicked() {
-                                rescan = true;
-                            }
-                        });
-                    });
-                    group_hairline(ui, &palette);
-                    widgets::switch(ui, &mut auto_scan, "Scan automatically when files change");
-                    let note = match (&watch_problem, auto_scan) {
-                        (Some(problem), true) => problem.explanation(fallback_every),
-                        (None, true) => "Added, changed and removed files show up a few seconds \
-                                         after the changes stop."
-                            .to_owned(),
-                        (_, false) => "Changes show after Rescan or the next start.".to_owned(),
-                    };
-                    let colour = if watch_problem.is_some() && auto_scan {
-                        palette.warning
-                    } else {
-                        palette.weak_text
-                    };
-                    ui.add(
-                        egui::Label::new(RichText::new(note).size(13.0).color(colour)).wrap(),
-                    );
-                });
-                settings_group(ui, &palette, "Online extras", |ui| {
-                    widgets::switch(ui, &mut online, "Find missing album covers online");
-                    group_hairline(ui, &palette);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(
-                                "When an album has no cover of its own, RustMusic sends its artist and title to \
-                                 MusicBrainz (musicbrainz.org) to identify it, and downloads the cover from the \
-                                 Cover Art Archive (coverartarchive.org). Covers found are kept on this computer. \
-                                 Nothing else is sent, and no account or key is needed.",
-                            )
                             .size(13.0)
                             .color(palette.weak_text),
-                        )
-                        .wrap(),
-                    );
-                });
-                settings_group(ui, &palette, "Updates", |ui| {
-                    widgets::switch(ui, &mut auto_update, "Update automatically");
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(
-                                "A few seconds after it starts, RustMusic asks GitHub for a new \
-                                 version and installs it for the next start.",
-                            )
-                            .size(13.0)
-                            .color(palette.weak_text),
-                        )
-                        .wrap(),
-                    );
-                    group_hairline(ui, &palette);
-                    let status = self.updates.status();
-                    let trouble = matches!(
-                        status,
-                        UpdateStatus::Done(
-                            Outcome::Available { .. }
-                                | Outcome::Failed { .. }
-                                | Outcome::CouldNotCheck { .. }
-                        )
-                    );
-                    let colour = if trouble {
-                        palette.warning
-                    } else {
-                        palette.text
-                    };
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(status.text())
-                                .font(font(Weight::Medium, 14.5))
-                                .color(colour),
-                        )
-                        .wrap(),
-                    );
-                    let installed = self.updates.restart_pending();
-                    let offer_page = matches!(
-                        status,
-                        UpdateStatus::Done(Outcome::Available { .. } | Outcome::Failed { .. })
-                    );
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.add_enabled_ui(self.updates.can_check(), |ui| {
-                            if ui.button("Check now").clicked() {
-                                check_update = true;
+                        );
+                        let skipped = library.loaded.skipped.len();
+                        if skipped > 0 {
+                            group_hairline(ui, &palette);
+                            if ui
+                                .add(egui::Link::new(
+                                    RichText::new(count(
+                                        skipped,
+                                        "file could not be read",
+                                        "files could not be read",
+                                    ))
+                                    .color(palette.accent_text),
+                                ))
+                                .clicked()
+                            {
+                                show_skipped = true;
                             }
-                        });
-                        if installed && widgets::accent_button(ui, "Restart now").clicked() {
-                            restart = true;
                         }
-                        if offer_page && ui.button("Open the releases page").clicked() {
-                            open_releases = true;
-                        }
-                    });
-                });
-                settings_group(ui, &palette, "Appearance", |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Theme");
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if let Some(chosen) = widgets::segmented(
-                                ui,
-                                &[(Theme::Light, "Light"), (Theme::Dark, "Dark")],
-                                theme,
-                            ) {
-                                theme = chosen;
+                        group_hairline(ui, &palette);
+                        ui.horizontal(|ui| {
+                            if ui.button("Change folder…").clicked() {
+                                change_folder = true;
                             }
+                            ui.add_enabled_ui(self.loader.is_none(), |ui| {
+                                if ui.button("Rescan").clicked() {
+                                    rescan = true;
+                                }
+                            });
                         });
+                        group_hairline(ui, &palette);
+                        widgets::switch(ui, &mut auto_scan, "Scan automatically when files change");
+                        let note = match (&watch_problem, auto_scan) {
+                            (Some(problem), true) => problem.explanation(fallback_every),
+                            (None, true) => "Added, changed and removed files show up a few seconds \
+                                             after the changes stop."
+                                .to_owned(),
+                            (_, false) => "Changes show after Rescan or the next start.".to_owned(),
+                        };
+                        let colour = if watch_problem.is_some() && auto_scan {
+                            palette.warning
+                        } else {
+                            palette.weak_text
+                        };
+                        ui.add(
+                            egui::Label::new(RichText::new(note).size(13.0).color(colour)).wrap(),
+                        );
                     });
-                });
-                settings_group(ui, &palette, "About", |ui| {
-                    ui.label(
-                        RichText::new(format!("RustMusic {}", env!("CARGO_PKG_VERSION")))
-                            .font(font(Weight::Semibold, 14.5)),
-                    );
-                    ui.hyperlink_to(
-                        "github.com/notneedles/RustMusic",
-                        "https://github.com/notneedles/RustMusic",
-                    );
-                    for text in [
-                        "Album information and covers found online come from MusicBrainz and the Cover \
-                         Art Archive.",
-                        "Plays MP3, FLAC, WAV, AIFF, Ogg Vorbis, AAC and ALAC. Opus, Speex, WavPack, \
-                         Monkey's Audio and Musepack files are listed but cannot be played.",
-                        "Interface font: Inter, by the Inter Project Authors, under the SIL Open Font \
-                         License 1.1.",
-                    ] {
+                    settings_group(ui, &palette, "Online extras", |ui| {
+                        widgets::switch(ui, &mut online, "Find missing album covers online");
                         group_hairline(ui, &palette);
                         ui.add(
                             egui::Label::new(
-                                RichText::new(text).size(13.0).color(palette.weak_text),
+                                RichText::new(
+                                    "When an album has no cover of its own, RustMusic sends its artist and title to \
+                                     MusicBrainz (musicbrainz.org) to identify it, and downloads the cover from the \
+                                     Cover Art Archive (coverartarchive.org). Covers found are kept on this computer. \
+                                     Nothing else is sent, and no account or key is needed.",
+                                )
+                                .size(13.0)
+                                .color(palette.weak_text),
                             )
                             .wrap(),
                         );
-                    }
-                });
-                ui.add_space(BOTTOM_ROOM);
-            });
+                    });
+                    settings_group(ui, &palette, "Updates", |ui| {
+                        widgets::switch(ui, &mut auto_update, "Update automatically");
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(
+                                    "A few seconds after it starts, RustMusic asks GitHub for a new \
+                                     version and installs it for the next start.",
+                                )
+                                .size(13.0)
+                                .color(palette.weak_text),
+                            )
+                            .wrap(),
+                        );
+                        group_hairline(ui, &palette);
+                        let status = self.updates.status();
+                        let trouble = matches!(
+                            status,
+                            UpdateStatus::Done(
+                                Outcome::Available { .. }
+                                    | Outcome::Failed { .. }
+                                    | Outcome::CouldNotCheck { .. }
+                            )
+                        );
+                        let colour = if trouble {
+                            palette.warning
+                        } else {
+                            palette.text
+                        };
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(status.text())
+                                    .font(font(Weight::Medium, 14.5))
+                                    .color(colour),
+                            )
+                            .wrap(),
+                        );
+                        let installed = self.updates.restart_pending();
+                        let offer_page = matches!(
+                            status,
+                            UpdateStatus::Done(Outcome::Available { .. } | Outcome::Failed { .. })
+                        );
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.add_enabled_ui(self.updates.can_check(), |ui| {
+                                if ui.button("Check now").clicked() {
+                                    check_update = true;
+                                }
+                            });
+                            if installed && widgets::accent_button(ui, "Restart now").clicked() {
+                                restart = true;
+                            }
+                            if offer_page && ui.button("Open the releases page").clicked() {
+                                open_releases = true;
+                            }
+                        });
+                    });
+                    settings_group(ui, &palette, "Appearance", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Theme");
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if let Some(chosen) = widgets::segmented(
+                                    ui,
+                                    &[(Theme::Light, "Light"), (Theme::Dark, "Dark")],
+                                    theme,
+                                ) {
+                                    theme = chosen;
+                                }
+                            });
+                        });
+                    });
+                    settings_group(ui, &palette, "About", |ui| {
+                        ui.label(
+                            RichText::new(format!("RustMusic {}", env!("CARGO_PKG_VERSION")))
+                                .font(font(Weight::Semibold, 14.5)),
+                        );
+                        ui.hyperlink_to(
+                            "github.com/notneedles/RustMusic",
+                            "https://github.com/notneedles/RustMusic",
+                        );
+                        for text in [
+                            "Album information and covers found online come from MusicBrainz and the Cover \
+                             Art Archive.",
+                            "Plays MP3, FLAC, WAV, AIFF, Ogg Vorbis, AAC and ALAC. Opus, Speex, WavPack, \
+                             Monkey's Audio and Musepack files are listed but cannot be played.",
+                            "Interface font: Inter, by the Inter Project Authors, under the SIL Open Font \
+                             License 1.1.",
+                        ] {
+                            group_hairline(ui, &palette);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(text).size(13.0).color(palette.weak_text),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    });
+                    ui.add_space(BOTTOM_ROOM);
+                })
+        });
+        self.page_scroll_rect = Some(scrolled.inner_rect);
         if online != self.settings.online {
             self.set_online(online);
         }
@@ -2282,15 +2425,13 @@ fn notice_frame(palette: &Palette) -> Frame {
         .inner_margin(Margin::symmetric(18, 10))
 }
 
-/// Paints the album page's background: the cover's deep colour at the top of the main area,
-/// fading to the page colour within about 440 points. `margin` is the page's side margin.
-fn paint_header_gradient(ui: &Ui, colour: Color32, margin: f32) {
+/// Paints the album page's background: the cover's deep colour at the top of the page, fading
+/// to the page colour within about 440 points. It is painted in the scrolling content, whose
+/// top is `top` below the page's top and which is `margin` in from its sides.
+fn paint_header_gradient(ui: &Ui, colour: Color32, margin: f32, top: f32) {
     let palette = widgets::palette(ui);
     let area = ui.max_rect();
-    let area = Rect::from_min_max(
-        area.min - vec2(margin, f32::from(PAGE_TOP)),
-        area.max + vec2(margin, 0.0),
-    );
+    let area = Rect::from_min_max(area.min - vec2(margin, top), area.max + vec2(margin, 0.0));
     let top = Rect::from_min_size(area.min, vec2(area.width(), 440.0));
     let mut mesh = egui::Mesh::default();
     let strong = if ui.visuals().dark_mode {

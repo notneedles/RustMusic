@@ -313,6 +313,33 @@ pub enum IconLook {
     On,
 }
 
+/// A scroll area that reaches `reach` beyond the space `ui` gives it (to the edges of the page
+/// area or of a panel), with `padding` as room inside it around the content: its bar is drawn
+/// at that outer edge, clear of the content, and the content is never cut at an inner edge.
+/// `show` builds and shows the scroll area with the margin it is given as its content margin.
+pub fn edge_scroll<R>(
+    ui: &mut Ui,
+    reach: egui::Margin,
+    padding: egui::Margin,
+    show: impl FnOnce(&mut Ui, egui::Margin) -> egui::containers::scroll_area::ScrollAreaOutput<R>,
+) -> egui::containers::scroll_area::ScrollAreaOutput<R> {
+    let rect = ui.available_rect_before_wrap();
+    let wide = Rect::from_min_max(
+        pos2(
+            rect.left() - f32::from(reach.left),
+            rect.top() - f32::from(reach.top),
+        ),
+        pos2(
+            rect.right() + f32::from(reach.right),
+            rect.bottom() + f32::from(reach.bottom),
+        ),
+    );
+    ui.scope_builder(egui::UiBuilder::new().max_rect(wide), |ui| {
+        show(ui, padding)
+    })
+    .inner
+}
+
 /// The rule for the mouse cursor: everything that acts on one click shows the pointing hand
 /// while the pointer is over it. Every clickable widget of this project calls this (egui's own
 /// buttons get the same from `Visuals::interact_cursor`, set in [`crate::theme`]). egui reports
@@ -364,6 +391,41 @@ pub fn icon_button_scaled(
                 palette.accent_text,
             );
         }
+    }
+    hand_on_hover(&response);
+    response.on_hover_text(label)
+}
+
+/// A round button floating over the page, in the look of the floating player (its raised
+/// colour, outline and shadow), showing `icon`; named `label`, which is also its tooltip.
+pub fn floating_icon_button(ui: &mut Ui, icon: Icon, label: &str, size: f32) -> Response {
+    let palette = palette(ui);
+    let enabled = ui.is_enabled();
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let radius = (size / 2.0) as u8;
+        paint_shadow(painter, rect, radius, 16, &palette);
+        let fill = palette.pill.gamma_multiply(crate::theme::PILL_OPACITY);
+        painter.circle_filled(rect.center(), size / 2.0, fill);
+        if response.hovered() {
+            painter.circle_filled(rect.center(), size / 2.0, palette.hover);
+        }
+        painter.circle_stroke(
+            rect.center(),
+            size / 2.0 - 0.5,
+            Stroke::new(1.0, palette.separator),
+        );
+        let colour = if !enabled {
+            palette.faint_text
+        } else if response.hovered() {
+            palette.text
+        } else {
+            palette.text.gamma_multiply(0.85)
+        };
+        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(size * 0.5));
+        paint_icon(painter, icon_rect, icon, colour);
     }
     hand_on_hover(&response);
     response.on_hover_text(label)
