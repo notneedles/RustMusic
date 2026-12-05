@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, ErrorKind};
+use std::ops::ControlFlow;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -14,6 +15,7 @@ use lofty::config::ParseOptions;
 use lofty::prelude::{Accessor, AudioFile, ItemKey, TaggedFileExt};
 use lofty::probe::Probe;
 use lofty::tag::Tag;
+use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
 use crate::models::{Skipped, Track};
@@ -173,7 +175,10 @@ pub fn resolve(
 }
 
 /// Tags and audio properties read from one file. Missing values are `None`.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+///
+/// It can be saved and read back with serde (the player keeps a library cache file).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FileInfo {
     pub title: Option<String>,
     pub artist: Option<String>,
@@ -344,6 +349,41 @@ impl TagCache {
         }
     }
 
+    /// Every cached entry, in no particular order, so that a program can save the cache.
+    pub fn entries(&self) -> Vec<CacheEntry> {
+        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        entries
+            .iter()
+            .map(|(path, entry)| CacheEntry {
+                path: path.clone(),
+                size: entry.size,
+                modified: entry.modified,
+                info: entry.info.clone(),
+            })
+            .collect()
+    }
+
+    /// Adds saved entries. They are used like entries read in this run: only while the file's
+    /// size and modification time are unchanged. Entries beyond the capacity are ignored.
+    pub fn insert_entries(&self, saved: impl IntoIterator<Item = CacheEntry>) {
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        for entry in saved {
+            if !entries.contains_key(&entry.path) && entries.len() >= self.capacity {
+                break;
+            }
+            let now = self.clock.fetch_add(1, Ordering::Relaxed);
+            entries.insert(
+                entry.path,
+                CachedInfo {
+                    size: entry.size,
+                    modified: entry.modified,
+                    last_used: now,
+                    info: entry.info,
+                },
+            );
+        }
+    }
+
     /// Number of times a file was actually parsed (for diagnostics and tests).
     pub fn parse_count(&self) -> u64 {
         self.parses.load(Ordering::Relaxed)
@@ -362,6 +402,16 @@ impl TagCache {
     }
 }
 
+/// One entry of a [`TagCache`]: the information read from a file of the given size and
+/// modification time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheEntry {
+    pub path: PathBuf,
+    pub size: u64,
+    pub modified: SystemTime,
+    pub info: ReadResult,
+}
+
 /// A supported audio file found by a scan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScannedFile {
@@ -375,6 +425,42 @@ pub struct ScannedFile {
 /// leave the folder or loop. Unreadable sub-folders are skipped with a warning; an unreadable
 /// `root` is an error.
 pub fn scan(root: &Path, cache: &TagCache) -> Result<Vec<ScannedFile>, AppError> {
+    scan_with_progress(root, cache, |_, _| ControlFlow::Continue(()))
+}
+
+/// Like [`scan`], and calls `progress(done, total)` once the folder has been walked (with
+/// `done` 0) and after each file has been read. When `progress` answers
+/// [`ControlFlow::Break`], the scan stops and returns the files read so far.
+pub fn scan_with_progress<F>(
+    root: &Path,
+    cache: &TagCache,
+    mut progress: F,
+) -> Result<Vec<ScannedFile>, AppError>
+where
+    F: FnMut(usize, usize) -> ControlFlow<()>,
+{
+    let found = find_audio_files(root)?;
+    let total = found.len();
+    let mut files = Vec::with_capacity(total);
+    if progress(0, total).is_break() {
+        return Ok(files);
+    }
+    for (index, (path, size, modified)) in found.into_iter().enumerate() {
+        let info = cache.read(&path, size, modified);
+        files.push(ScannedFile { path, size, info });
+        if progress(index + 1, total).is_break() {
+            break;
+        }
+    }
+    Ok(files)
+}
+
+/// A supported audio file found by a walk: its path, size and modification time.
+type FoundFile = (PathBuf, u64, Option<SystemTime>);
+
+/// The supported audio files under `root` with their size and modification time, ordered by
+/// path.
+fn find_audio_files(root: &Path) -> Result<Vec<FoundFile>, AppError> {
     let mut files = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     let mut first = true;
@@ -417,15 +503,14 @@ pub fn scan(root: &Path, cache: &TagCache) -> Result<Vec<ScannedFile>, AppError>
                         continue;
                     }
                 };
-                let info = cache.read(&path, size, modified);
-                files.push(ScannedFile { path, size, info });
+                files.push((path, size, modified));
             } else {
                 log::debug!("ignoring {}", path.display());
             }
         }
     }
 
-    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(files)
 }
 
@@ -707,6 +792,67 @@ mod tests {
         let (_, info) = cache.read_path(&song).unwrap();
         assert!(info.is_ok());
         assert_eq!(cache.parse_count(), 3, "single reads use the cache too");
+    }
+
+    #[test]
+    fn scans_report_progress_and_can_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        for index in 0..4 {
+            write_wav(&dir.path().join(format!("{index}.wav")), None);
+        }
+        let cache = TagCache::new(10);
+        let mut seen = Vec::new();
+        let files = scan_with_progress(dir.path(), &cache, |done, total| {
+            seen.push((done, total));
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+        assert_eq!(files.len(), 4);
+        assert_eq!(seen, [(0, 4), (1, 4), (2, 4), (3, 4), (4, 4)]);
+
+        let files = scan_with_progress(dir.path(), &cache, |done, _| {
+            if done == 2 {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .unwrap();
+        assert_eq!(files.len(), 2, "stopped after the second file");
+    }
+
+    #[test]
+    fn saved_entries_are_used_while_files_are_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let song = dir.path().join("song.wav");
+        write_wav(&song, Some("Saved"));
+        let first = TagCache::new(10);
+        scan(dir.path(), &first).unwrap();
+        let saved = first.entries();
+        assert_eq!(saved.len(), 1);
+
+        let second = TagCache::new(10);
+        second.insert_entries(saved.clone());
+        let files = scan(dir.path(), &second).unwrap();
+        assert_eq!(second.parse_count(), 0, "the saved entry was used");
+        assert_eq!(files[0].info, saved[0].info);
+
+        let stale = CacheEntry {
+            size: saved[0].size + 1,
+            ..saved[0].clone()
+        };
+        let third = TagCache::new(10);
+        third.insert_entries([stale]);
+        scan(dir.path(), &third).unwrap();
+        assert_eq!(third.parse_count(), 1, "a different size is read again");
+
+        let full = TagCache::new(1);
+        let other = CacheEntry {
+            path: dir.path().join("other.wav"),
+            ..saved[0].clone()
+        };
+        full.insert_entries([saved[0].clone(), other]);
+        assert_eq!(full.len(), 1, "entries beyond the capacity are ignored");
     }
 
     #[test]

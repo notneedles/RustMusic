@@ -14,7 +14,7 @@ use lofty::prelude::{Accessor, ItemKey, TagExt};
 use lofty::tag::{Tag, TagType};
 use reqwest::header::HeaderMap;
 use reqwest::{StatusCode, Url};
-use rustmusic::{AppState, Config};
+use rustmusic_server::{AppState, Config};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use wiremock::matchers::{method, path, query_param};
@@ -80,8 +80,8 @@ impl TestApp {
 
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind a free port");
         let port = listener.local_addr().expect("local address").port();
-        let server =
-            rustmusic::run_with_state(&config, state.clone(), listener).expect("start the server");
+        let server = rustmusic_server::run_with_state(&config, state.clone(), listener)
+            .expect("start the server");
         tokio::spawn(server);
 
         Self {
@@ -572,8 +572,11 @@ async fn home_and_health_report_the_version() {
 #[tokio::test]
 async fn favicon_is_the_icon() {
     let app = TestApp::start().await;
-    let icon = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/icon.ico"))
-        .expect("read the icon");
+    let icon = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/icon.ico"
+    ))
+    .expect("read the icon");
     let (status, headers, body) = app.get_bytes("/favicon.ico", &[], &[]).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["content-type"], "image/x-icon");

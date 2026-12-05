@@ -1,0 +1,29 @@
+[package]
+name = "rustmusic-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shared library of RustMusic: scanning a music folder, reading tags, grouping albums and artists, finding cover images"
+publish = false
+
+[features]
+# The HTTP answer of `AppError`, used by the server. The player does not enable it.
+http = ["dep:actix-web"]
+
+[dependencies]
+actix-web = { workspace = true, optional = true }
+dunce.workspace = true
+log.workspace = true
+lofty.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "time"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

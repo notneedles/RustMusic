@@ -3,20 +3,17 @@
 //! online extras are on, it can also fetch a missing album cover from the Cover Art Archive and
 //! look up details of a track on MusicBrainz.
 //!
-//! The binary (`src/main.rs`) reads the [`Config`] and calls [`run`]; tests call [`run`] or
-//! [`run_with_state`] with their own listener to start the app in-process.
+//! The binary (`src/main.rs`, the `rustmusic-server` program) reads the [`Config`] and calls
+//! [`run`]; tests call [`run`] or [`run_with_state`] with their own listener to start the app
+//! in-process.
+//!
+//! Scanning, tags, grouping, covers and the online client live in the shared `rustmusic-core`
+//! library, which the desktop player uses too; its modules are re-exported here.
 
-pub mod cache;
-pub mod config;
-pub mod covers;
-pub mod error;
-pub mod grouping;
 pub mod host;
-pub mod library;
-pub mod models;
-pub mod online;
 pub mod routes;
-pub mod text;
+
+pub use rustmusic_core::{cache, config, covers, error, grouping, library, models, online, text};
 
 use std::io;
 use std::net::TcpListener;

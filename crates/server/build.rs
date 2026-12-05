@@ -2,9 +2,11 @@
 //! taskbar show the RustMusic icon. Other targets need nothing: their programs are plain
 //! command-line files, which cannot carry an icon.
 
+const ICON: &str = "../../assets/icon.ico";
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=assets/icon.ico");
+    println!("cargo:rerun-if-changed={ICON}");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         embed_windows_resources();
     }
@@ -14,11 +16,11 @@ fn main() {
 fn embed_windows_resources() {
     let mut resource = winresource::WindowsResource::new();
     resource
-        .set_icon("assets/icon.ico")
+        .set_icon(ICON)
         .set("ProductName", "RustMusic")
         .set("FileDescription", "RustMusic local music library server")
-        .set("InternalName", "rustmusic")
-        .set("OriginalFilename", "rustmusic.exe");
+        .set("InternalName", "rustmusic-server")
+        .set("OriginalFilename", "rustmusic-server.exe");
     if let Err(error) = resource.compile() {
         panic!("cannot embed the Windows resources: {error}");
     }

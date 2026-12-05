@@ -25,7 +25,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_QUERY_LEN: usize = 200;
 /// The RustMusic icon, answered by `/favicon.ico` (the same file is embedded in the Windows
 /// executable by `build.rs`).
-pub const FAVICON: &[u8] = include_bytes!("../assets/icon.ico");
+pub const FAVICON: &[u8] = include_bytes!("../../../assets/icon.ico");
 
 /// Error messages of the file routes.
 pub mod messages {

@@ -1,4 +1,4 @@
-//! Start-up behaviour of the `rustmusic` binary.
+//! Start-up behaviour of the `rustmusic-server` binary.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -10,7 +10,7 @@ use std::time::Duration;
 /// `RUSTMUSIC_*` or `RUST_LOG` variable from the test environment. Other variables are kept:
 /// on Windows, networking needs some of them.
 fn binary(folder: &std::path::Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_rustmusic"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rustmusic-server"));
     command.current_dir(folder);
     for (name, _) in std::env::vars_os() {
         let name_text = name.to_string_lossy();

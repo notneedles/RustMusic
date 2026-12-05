@@ -1,0 +1,44 @@
+[package]
+name = "rustmusic-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Local music library server: serves the tags, cover images and audio files of a music folder over HTTP"
+readme = "../../README.md"
+build = "build.rs"
+publish = false
+keywords = ["music", "audio-tags", "music-library", "actix-web", "musicbrainz"]
+categories = ["multimedia::audio", "web-programming::http-server"]
+
+[lib]
+name = "rustmusic_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rustmusic-server"
+path = "src/main.rs"
+
+[dependencies]
+rustmusic-core = { workspace = true, features = ["http"] }
+actix-cors.workspace = true
+actix-files.workspace = true
+actix-web.workspace = true
+dotenvy.workspace = true
+env_logger.workspace = true
+log.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true
+
+[dev-dependencies]
+dunce.workspace = true
+lofty.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+wiremock.workspace = true

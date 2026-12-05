@@ -1,13 +1,13 @@
 use std::net::TcpListener;
 use std::process::ExitCode;
 
-use rustmusic::Config;
+use rustmusic_server::Config;
 
 fn main() -> ExitCode {
     if let Err(error) = dotenvy::dotenv()
         && !error.not_found()
     {
-        eprintln!("rustmusic: cannot read the .env file: {error}");
+        eprintln!("rustmusic-server: cannot read the .env file: {error}");
         return ExitCode::FAILURE;
     }
 
@@ -16,8 +16,8 @@ fn main() -> ExitCode {
     let config = match Config::from_env() {
         Ok(config) => config,
         Err(error) => {
-            eprintln!("rustmusic: invalid configuration: {error}");
-            eprintln!("rustmusic: see .env.example for the available settings");
+            eprintln!("rustmusic-server: invalid configuration: {error}");
+            eprintln!("rustmusic-server: see .env.example for the available settings");
             return ExitCode::FAILURE;
         }
     };
@@ -26,7 +26,7 @@ fn main() -> ExitCode {
         Ok(listener) => listener,
         Err(error) => {
             eprintln!(
-                "rustmusic: cannot listen on {}:{}: {error}",
+                "rustmusic-server: cannot listen on {}:{}: {error}",
                 config.host, config.port
             );
             return ExitCode::FAILURE;
@@ -48,11 +48,11 @@ fn main() -> ExitCode {
     }
 
     let result = actix_web::rt::System::new()
-        .block_on(async move { rustmusic::run(config, listener)?.await });
+        .block_on(async move { rustmusic_server::run(config, listener)?.await });
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("rustmusic: server error: {error}");
+            eprintln!("rustmusic-server: server error: {error}");
             ExitCode::FAILURE
         }
     }
