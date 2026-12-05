@@ -2,67 +2,338 @@
 
 <img src="assets/icon.png" alt="RustMusic icon" width="128">
 
-RustMusic is a small local music library server. It reads a folder of music files on the
-computer it runs on and serves their tags, their cover images and the files themselves over
-HTTP: tracks, albums and artists as JSON, covers as images, and audio that a browser can play
-and seek.
+RustMusic is a desktop music player for the music files on your computer. You choose a
+folder, and it shows your albums, artists and tracks and plays them. It needs no account and
+no key, and it works offline.
 
-Everything essential comes from the music files themselves, so RustMusic works fully offline
-and needs no key and no account. When online extras are on and the computer is online, it can
-also fetch a missing album cover from the [Cover Art Archive](https://coverartarchive.org) and
-look up details of a track on [MusicBrainz](https://musicbrainz.org), two free services that
-need no account either (see [Online extras](#online-extras)).
+For people who want an HTTP interface instead, the download also contains
+`rustmusic-server`, a small local server that serves the same music folder as JSON, images and
+audio.
 
-It is only the server: no client application (web page, desktop or mobile app) is included.
-Any program that can send HTTP requests can use it, for example `curl` or a web front end
-running on `http://localhost:3000` (the default CORS origin).
+![The albums page of RustMusic in the dark theme](docs/screenshots/albums.png)
 
-The icon above appears on the Windows program file (`rustmusic.exe`, in Explorer and the
-taskbar) and in the browser tab, as `/favicon.ico`. The Linux and macOS programs are plain
-command-line files, which cannot carry an icon.
+The albums in the screenshots are generated sample data: invented names with generated covers
+and sounds.
 
-Versions up to 3.0.0 looked every track up on Spotify and needed Spotify credentials; 4.0.0
-does not use Spotify at all. See [CHANGELOG.md](CHANGELOG.md) for the changes and how to
-upgrade.
+| System                           | Download                                              |
+| -------------------------------- | ----------------------------------------------------- |
+| Windows 10 or 11, x86_64         | `rustmusic-<version>-x86_64-pc-windows-msvc.zip`      |
+| Linux, x86_64                    | `rustmusic-<version>-x86_64-unknown-linux-gnu.tar.gz` |
+| macOS 11 or later, Apple Silicon | `rustmusic-<version>-aarch64-apple-darwin.tar.gz`     |
+
+The files are on the [releases page](https://github.com/notneedles/RustMusic/releases). Each
+archive holds both programs, this README, the licence, the changelog, `.env.example` (settings
+of the server) and the licence of the Inter font. `SHA256SUMS.txt` lists the checksums of the
+archives.
 
 ## Contents
 
 - [Download and run](#download-and-run)
+- [Using the player](#using-the-player)
+- [Audio formats](#audio-formats)
+- [Covers and online extras](#covers-and-online-extras)
+- [Where the player keeps its files](#where-the-player-keeps-its-files)
+- [Known limits](#known-limits)
+- [The server: rustmusic-server](#the-server-rustmusic-server)
 - [Build from source](#build-from-source)
-- [Settings](#settings)
-- [API](#api)
-- [How albums and artists are built](#how-albums-and-artists-are-built)
-- [Covers](#covers)
-- [Playback](#playback)
-- [Online extras](#online-extras)
-- [Supported audio formats](#supported-audio-formats)
-- [Behaviour worth knowing](#behaviour-worth-knowing)
 - [Development](#development)
-- [Licence](#licence)
+- [Licence and credits](#licence-and-credits)
 
 ## Download and run
 
-Each [release](https://github.com/notneedles/RustMusic/releases) has one archive per system:
+The programs are not signed with a paid certificate, so Windows and macOS warn you the first
+time you open them. The steps below say what to click.
 
-| System                   | Archive                                                |
-| ------------------------ | ------------------------------------------------------ |
-| Linux x86_64             | `rustmusic-<version>-x86_64-unknown-linux-musl.tar.gz` |
-| Windows x86_64           | `rustmusic-<version>-x86_64-pc-windows-msvc.zip`       |
-| macOS on Apple Silicon   | `rustmusic-<version>-aarch64-apple-darwin.tar.gz`      |
+### Windows
 
-The Linux binary is statically linked and runs on any x86_64 distribution. Each archive holds
-the `rustmusic` binary (`rustmusic.exe` on Windows), this README, the licence, the changelog
-and `.env.example`. `SHA256SUMS.txt` in the release lists the checksums of the archives.
+1. Download `rustmusic-<version>-x86_64-pc-windows-msvc.zip`, right-click it and choose
+   **Extract All**.
+2. Open the extracted folder and double-click `rustmusic.exe`.
+3. Windows may show "Windows protected your PC" (SmartScreen). Click **More info**, then
+   **Run anyway**. This is only asked the first time.
+
+Nothing needs to be installed: the program needs no Visual C++ redistributable and no other
+download. To remove it, delete the folder (and the files listed in
+[Where the player keeps its files](#where-the-player-keeps-its-files) if you want).
+
+### macOS
+
+1. Download `rustmusic-<version>-aarch64-apple-darwin.tar.gz` and double-click it to unpack
+   it. You can move `RustMusic.app` to your Applications folder.
+2. The first time, macOS refuses to open the app because it is not notarized by Apple:
+   - On macOS 14 and earlier: right-click (or Control-click) `RustMusic.app`, choose **Open**,
+     then **Open** again.
+   - On macOS 15 and later: double-click the app once and close the warning. Then open
+     **System Settings**, **Privacy & Security**, scroll down to the message about RustMusic
+     and click **Open Anyway**, and confirm.
+
+   After that, it opens normally. In a terminal, `xattr -dr com.apple.quarantine RustMusic.app`
+   does the same.
+
+This build is for Macs with Apple Silicon (M1 and later). There is no build for Intel Macs.
+
+### Linux
+
+1. Unpack the archive and start the player:
+
+   ```sh
+   tar -xzf rustmusic-<version>-x86_64-unknown-linux-gnu.tar.gz
+   cd rustmusic-<version>-x86_64-unknown-linux-gnu
+   ./rustmusic
+   ```
+
+2. The player is built on Ubuntu 22.04 and needs glibc 2.35 or newer (Ubuntu 22.04,
+   Debian 12, Fedora 36 and later, and other distributions of 2022 or later). It uses the
+   libraries every desktop already has:
+   - ALSA (`libasound.so.2`) for sound. PulseAudio and PipeWire systems provide it too.
+   - A Vulkan or OpenGL driver (Mesa or your GPU vendor's driver).
+   - X11 (`libX11`, `libXcursor`, `libXrandr`, `libXi`, `libxkbcommon-x11`) or Wayland
+     (`libwayland-client`, `libxkbcommon`).
+   - Fontconfig, to find fonts for names in scripts that the bundled font does not cover.
+
+   On a minimal Debian or Ubuntu system, these packages provide them:
+
+   ```sh
+   sudo apt install libasound2 libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri \
+     libx11-6 libxcursor1 libxrandr2 libxi6 libxkbcommon-x11-0 libwayland-client0 libfontconfig1
+   ```
+
+   (On Ubuntu 24.04 and later the sound package is called `libasound2t64`.)
+
+The archive has no menu entry: start `rustmusic` from a terminal or create a launcher
+yourself.
+
+## Using the player
+
+### First start and the music folder
+
+The first start shows a welcome screen. Click **Choose music folder…**. A folder chooser opens
+inside the window:
+
+- The buttons above the list lead to your home folder (**Home**), your **Music** folder and,
+  on Windows, every drive (`C:`, `D:`, …). On Linux and macOS, **Computer** leads to the root
+  of the computer (`/`), from where you reach other disks (for example under `/media`,
+  `/mnt` or `/Volumes`).
+- Click a folder in the list to open it, and the arrow next to the path field to go to the
+  parent folder. On Windows, the parent of a drive is "This computer", which lists the drives.
+  Hidden folders are not listed.
+- You can also type a path in the field, such as `D:\Music` or `/media/me/disk`, and press
+  Enter.
+- Click **Use this folder** to choose the folder that is open.
+
+RustMusic reads that folder and all its sub-folders (symbolic links are not followed). A bar
+at the bottom of the sidebar shows the progress. The folder is remembered: the next start
+shows your library at once from a saved copy, and checks the folder again in the background,
+reading only the files that changed.
+
+To use another folder, open **Settings** and click **Change folder…**. After you add or
+change files, click the round arrow at the top right of the page (or **Rescan** in Settings).
+
+Files that have a music extension but cannot be read (damaged, or not really in the format
+their name says) are left out. The sidebar then says, for example, "2 files could not be
+read"; click it to see which files and why.
+
+### Albums, artists and tracks
+
+The sidebar has three lists, with their counts:
+
+- **Albums**: a grid of covers. Click an album to open its page, with its tracks by disc and
+  track number, **Play** and **Shuffle** buttons, and the colour of its cover behind the
+  header. Hover over a cover to show its play button. Click the artist's name on an album page
+  to open the artist.
+- **Artists**: everyone named in an artist or album-artist tag. An artist's page lists their
+  albums, then their tracks without an album, with a **Play** button that plays all of them.
+- **Tracks**: a table of every track. Click a column header (Title, Artist, Album, Duration)
+  to sort by it; click it again to reverse the order.
+
+Albums and artists are built from the tags of the files, the same way as in the server (see
+[How albums and artists are built](#how-albums-and-artists-are-built)). A track without an
+album tag is not in any album, but it is in the tracks table and on its artist's page.
+
+The back arrow at the top left (or Escape) goes back from an album or artist page.
+
+### Search
+
+Type in the search field at the top of the sidebar. The page then shows the artists, albums
+and tracks that match. Case is ignored, and any part of a title or name matches: tracks match
+on their title, artist, album or album artist. Up to 100 matching tracks are shown. Clear the
+field, or click a list in the sidebar, to leave the search.
+
+### Playing music and the queue
+
+- Double-click a track to play it, or click it once to select it and press Enter.
+- Playing a track queues the rest of the list it is in: the rest of the album, of the
+  artist's tracks, of the tracks table in its current order, or of the search results.
+- The bar at the bottom has previous, play or pause, and next; a line to see and change the
+  position in the track; and the volume, a mute button and a button that shows the queue.
+  Previous restarts the track when it has played for three seconds or more, and goes to the
+  previous track before that.
+- The queue panel, **Playing Next**, shows the track that plays and the tracks after it.
+  Double-click one to play it.
+- Click the cover or title in the bar to open the album of the track that plays.
+
+Sound goes to the computer's default sound device. When there is none, the bar says "No audio
+device found"; RustMusic looks for a device again each time you start a track, so headphones
+or speakers connected later work without a restart. Tracks in a format that cannot be
+played (see [Audio formats](#audio-formats)) are shown in a fainter colour and are skipped
+with a short message.
+
+### Shuffle and repeat
+
+The two small buttons on both sides of the play controls are shuffle and repeat.
+
+- **Shuffle** plays the queue in a random order. Turning it on keeps the current track and
+  shuffles the ones after it; turning it off goes back to the list order. The **Shuffle**
+  button of an album turns shuffle on and starts at a random track.
+- **Repeat** goes through three states with each click: off (stop after the last track), all
+  (start the queue again) and one (play the current track again). With "one", next still
+  moves on to the next track.
+
+### Keyboard shortcuts
+
+| Key | What it does |
+| --- | ------------ |
+| Space | Play or pause (not while you type in a field) |
+| Enter | Play the selected track |
+| Ctrl+F (Cmd+F on macOS) | Go to the search field |
+| Escape | Go back from an album or artist page |
+
+### Settings and themes
+
+**Settings** (at the bottom of the sidebar) has:
+
+- **Music folder**: the folder, its numbers of tracks, albums and artists, **Change folder…**
+  and **Rescan**.
+- **Online extras**: the switch "Find missing album covers online" (see
+  [Covers and online extras](#covers-and-online-extras)).
+- **Appearance**: a dark theme (the default) and a light theme.
+- **About**: the version and the credits.
+
+![An album playing, with the queue open](docs/screenshots/album-playing.png)
+
+![The albums page in the light theme](docs/screenshots/albums-light.png)
+
+The player remembers the folder, the online switch, the theme, the volume, mute, shuffle and
+repeat.
+
+## Audio formats
+
+The player lists every file with one of these extensions (in any case) and plays most of
+them with decoders built into the program, so nothing else needs to be installed:
+
+| Plays | Listed, but cannot be played |
+| ----- | ---------------------------- |
+| MP3 (`.mp3`), FLAC (`.flac`), WAV (`.wav`), AIFF (`.aif`, `.aiff`), Ogg Vorbis (`.ogg`), AAC in ADTS (`.aac`), MP4 audio with AAC or ALAC (`.m4a`) | Opus (`.opus`), Speex (`.spx`), WavPack (`.wv`), Monkey's Audio (`.ape`), Musepack (`.mpc`) |
+
+The second column has no decoder in RustMusic yet: those tracks appear in the lists with
+their tags, in a fainter colour, and hovering over one says that it cannot be played. WMA
+files are not listed at all. An `.ogg` file that holds Opus instead of Vorbis cannot be played
+either.
+
+## Covers and online extras
+
+The cover of an album comes from the first of these sources that has one:
+
+1. **The picture embedded in a music file** of the album: the front cover when there is one,
+   otherwise the first other picture.
+2. **An image file in the same folder** named `cover`, `folder`, `front` or `album`, with the
+   extension `jpg`, `jpeg`, `png` or `webp`, in any case (`Folder.JPG` counts).
+3. **The Cover Art Archive**, only when the setting "Find missing album covers online" is on
+   (it is on by default) and the album has an artist and a name.
+
+Only real images are shown (JPEG, PNG, GIF, WebP or BMP, recognised from their bytes).
+
+What happens online, and when:
+
+- A cover is only looked for when an album or track without a cover of its own appears on
+  screen (in the grid, on a page, in the bar or in the queue). Scanning never uses the
+  network.
+- RustMusic sends the album's artist and name to the MusicBrainz web service
+  (`musicbrainz.org`) to find the album, then downloads its front cover (500 pixels) from the
+  Cover Art Archive (`coverartarchive.org`, which redirects to the Internet Archive where the
+  images are stored). Nothing else is sent: no file, no path, nothing about your computer.
+  Every request names the program in its User-Agent, `RustMusic/<version>
+  ( https://github.com/notneedles/RustMusic )`, as MusicBrainz asks.
+- At most one MusicBrainz request is sent per second, so the covers of a large library arrive
+  one album at a time. After a network failure, online requests pause for a minute. An album
+  is only matched when its name and artist match the MusicBrainz entry.
+- Covers found online are kept on your computer, in the `covers` folder of the cache folder
+  (see [Where the player keeps its files](#where-the-player-keeps-its-files)), up to 200 MB;
+  the least recently used ones are deleted beyond that. When the services have no cover for an
+  album, that answer is remembered for 30 days. Nothing is ever written into your music files.
+- Neither service needs a key or an account. MusicBrainz's data is published under open
+  licences; the cover images belong to their owners.
+
+To turn it off, open **Settings** and switch off "Find missing album covers online". The
+player then makes no network request at all and only shows the covers in your files and
+folders. Turning it on again looks again for the covers that were missing.
+
+## Where the player keeps its files
+
+| | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| Settings | `%APPDATA%\RustMusic\config\settings.json` | `~/Library/Application Support/RustMusic/settings.json` | `~/.config/rustmusic/settings.json` |
+| Library cache | `%LOCALAPPDATA%\RustMusic\cache\library-cache.json` | `~/Library/Caches/RustMusic/library-cache.json` | `~/.cache/rustmusic/library-cache.json` |
+| Covers found online | `%LOCALAPPDATA%\RustMusic\cache\covers\` | `~/Library/Caches/RustMusic/covers/` | `~/.cache/rustmusic/covers/` |
+
+On Linux, `$XDG_CONFIG_HOME` and `$XDG_CACHE_HOME` replace `~/.config` and `~/.cache` when
+they are set.
+
+The settings file is small JSON. If it is damaged, the player starts with the default settings
+and says so, and writes a new file the next time a setting changes. The library cache holds
+the tags read from each file, so that the next start is quick; it is rebuilt when it is
+missing, damaged or made for another folder. All three can be deleted at any time.
+
+## Known limits
+
+- Opus, Speex, WavPack, Monkey's Audio and Musepack files are listed but cannot be played
+  (no decoder yet).
+- Right-to-left names (Hebrew, Arabic) are shown in the correct reading order, but aligned to
+  the left like everything else.
+- The programs are not signed with a paid certificate or notarized: Windows SmartScreen and
+  macOS Gatekeeper warn on the first start (see [Download and run](#download-and-run)).
+- There is no build for Intel Macs, for Linux on ARM or for Windows on ARM. You can build
+  those yourself (see [Build from source](#build-from-source)).
+- One music folder at a time. Changes in the folder show after **Rescan** or the next start;
+  the folder is not watched.
+- No playlists, no editing of tags, no equalizer, and no media keys or system media controls.
+  The sound device cannot be chosen: the default device is used.
+- Search shows at most 100 tracks.
+- The Linux archive has no menu entry, and on Wayland the window may show a generic icon.
+
+## The server: rustmusic-server
+
+`rustmusic-server` is a small local music library server, for people who want to build their
+own client or use the library from scripts. It reads a folder of music files on the computer
+it runs on and serves their tags, their cover images and the files themselves over HTTP:
+tracks, albums and artists as JSON, covers as images, and audio that a browser can play and
+seek. It does not need the player, and the player does not need it.
+
+Everything essential comes from the music files, so it works fully offline and needs no key
+and no account. When online extras are on and the computer is online, it can also fetch a
+missing album cover from the [Cover Art Archive](https://coverartarchive.org) and look up
+details of a track on [MusicBrainz](https://musicbrainz.org) (see
+[Server online extras](#server-online-extras)).
+
+No client is included: any program that can send HTTP requests can use it, for example
+`curl` or a web front end running on `http://localhost:3000` (the default CORS origin). On
+Windows, `rustmusic-server.exe` carries the RustMusic icon, and the server answers it as
+`/favicon.ico`.
+
+Up to 4.0.0, the server was the program called `rustmusic`. Scripts that start `rustmusic` to
+run the server must start `rustmusic-server` now (see [CHANGELOG.md](CHANGELOG.md)).
+
+### Starting the server
 
 1. Unpack the archive and open a terminal in the unpacked folder.
 2. Start the server:
 
    ```sh
-   ./rustmusic          # Linux and macOS
-   .\rustmusic.exe      # Windows
+   ./rustmusic-server          # Linux and macOS
+   .\rustmusic-server.exe      # Windows
    ```
 
-   It logs `RustMusic 4.0.0 listening on http://127.0.0.1:8080` and runs until you stop it
+   It logs `RustMusic 5.0.0 listening on http://127.0.0.1:8080` and runs until you stop it
    (Ctrl+C). That is all: no setting is required.
 3. Ask for the tracks of a music folder:
 
@@ -70,32 +341,23 @@ and `.env.example`. `SHA256SUMS.txt` in the release lists the checksums of the a
    curl -G http://127.0.0.1:8080/tracks --data-urlencode "path=/home/me/Music"
    ```
 
-To change a setting, copy `.env.example` to `.env` in the folder the program is started in (or
+The Linux `rustmusic-server` is statically linked and runs on any x86_64 distribution, without
+the libraries the player needs. On macOS, a downloaded `rustmusic-server` is blocked like the
+app the first time: allow it in **System Settings**, **Privacy & Security**, or remove the
+quarantine attribute with `xattr -d com.apple.quarantine rustmusic-server`.
+
+To change a setting, copy `.env.example` to `.env` in the folder the server is started in (or
 one of its parent folders) and uncomment the lines you need, or set ordinary environment
 variables; variables already set in the environment take precedence over the file. When a
-setting is invalid, the program prints every problem and exits with status 1.
+setting is invalid, the server prints every problem and exits with status 1.
 
-The binaries are not signed. macOS may refuse to open a downloaded binary; in that case remove
-the quarantine attribute with `xattr -d com.apple.quarantine rustmusic`. Windows may show a
-SmartScreen warning.
+To build and run it from source: `cargo run --release -p rustmusic-server`.
 
-## Build from source
-
-You need Rust 1.100 or later (install it with [rustup](https://rustup.rs)).
-
-```sh
-git clone https://github.com/notneedles/RustMusic.git
-cd RustMusic
-cargo build --release --locked
-./target/release/rustmusic
-```
-
-`cargo run --release` builds and starts the server in one step.
-
-## Settings
+### Server settings
 
 Settings are environment variables, optionally read from a `.env` file (see `.env.example`).
-All of them are optional. Empty or blank values count as unset.
+All of them are optional. Empty or blank values count as unset. The player does not read
+them.
 
 | Name                        | Default                         | Meaning |
 | --------------------------- | ------------------------------- | ------- |
@@ -103,12 +365,12 @@ All of them are optional. Empty or blank values count as unset.
 | `RUSTMUSIC_PORT`            | `8080`                          | Port the server listens on, from 1 to 65535. |
 | `RUSTMUSIC_ALLOWED_ORIGINS` | `http://localhost:3000`         | Comma-separated list of origins allowed by CORS. Each one is a scheme, a host and an optional port, such as `https://music.example.org`. |
 | `RUSTMUSIC_LIBRARY_ROOT`    | unset                           | When set, only folders and files inside this folder may be read (see [Library root](#library-root)). It must be an existing folder. |
-| `RUSTMUSIC_ONLINE`          | `true`                          | `true` or `false`. With `false`, the [online extras](#online-extras) are off and the program makes no outgoing request of any kind. |
+| `RUSTMUSIC_ONLINE`          | `true`                          | `true` or `false`. With `false`, the [online extras](#server-online-extras) are off and the server makes no outgoing request of any kind. |
 | `RUST_LOG`                  | `info`                          | Log filter: `error`, `warn`, `info`, `debug` or `trace` (or any `env_logger` filter). Logs go to standard error. |
 | `RUSTMUSIC_MUSICBRAINZ_URL` | `https://musicbrainz.org/ws/2`  | Base address of the MusicBrainz web service. Only useful for tests. |
 | `RUSTMUSIC_COVERART_URL`    | `https://coverartarchive.org`   | Base address of the Cover Art Archive. Only useful for tests. |
 
-## API
+### API
 
 All routes answer `GET` requests. Lists and errors are JSON with `snake_case` field names;
 `/cover` answers an image and `/stream` an audio file. Examples assume the default address
@@ -117,7 +379,7 @@ All routes answer `GET` requests. Lists and errors are JSON with `snake_case` fi
 | Route      | Parameters                                   | Answer |
 | ---------- | -------------------------------------------- | ------ |
 | `/`        | none                                         | Welcome message and version. |
-| `/health`  | none                                         | `{"status": "ok", "version": "4.0.0", "online": true}` |
+| `/health`  | none                                         | `{"status": "ok", "version": "5.0.0", "online": true}` |
 | `/favicon.ico` | none                                     | The RustMusic icon (`image/x-icon`). |
 | `/tracks`  | `path`: folder                               | The tracks of the folder and the files that could not be read. |
 | `/albums`  | `path`: folder                               | The albums of the folder and the files that could not be read. |
@@ -131,23 +393,23 @@ All routes answer `GET` requests. Lists and errors are JSON with `snake_case` fi
 to URL-encode it (`curl -G --data-urlencode` does that). The folder routes read the folder and
 all its sub-folders.
 
-### `GET /` and `GET /health`
+#### `GET /` and `GET /health`
 
 ```sh
 curl http://127.0.0.1:8080/
 ```
 
 ```json
-{ "message": "Welcome to RustMusic 4.0.0", "version": "4.0.0" }
+{ "message": "Welcome to RustMusic 5.0.0", "version": "5.0.0" }
 ```
 
-`/health` answers `{"status": "ok", "version": "4.0.0", "online": true}`, where `online` says
+`/health` answers `{"status": "ok", "version": "5.0.0", "online": true}`, where `online` says
 whether the online extras are turned on. It never contacts anything.
 
 `/favicon.ico` answers the RustMusic icon, so a browser tab pointed at the server shows it. It
 may be cached for a day.
 
-### `GET /tracks?path=…`
+#### `GET /tracks?path=…`
 
 ```sh
 curl -G http://127.0.0.1:8080/tracks --data-urlencode "path=/home/me/Music"
@@ -205,7 +467,7 @@ not:
 their extension says), ordered by path, with a reason. Files with other extensions are ignored
 and appear nowhere.
 
-### `GET /albums?path=…`
+#### `GET /albums?path=…`
 
 Same scan, grouped by album (see [How albums and artists are built](#how-albums-and-artists-are-built)):
 
@@ -237,7 +499,7 @@ curl -G http://127.0.0.1:8080/albums --data-urlencode "path=/home/me/Music"
 `year` is the earliest year of its tracks, `duration_ms` the sum of their durations and
 `cover_url` the cover address of its first track. `tracks` holds full track objects.
 
-### `GET /artists?path=…`
+#### `GET /artists?path=…`
 
 Same scan, grouped by artist:
 
@@ -264,7 +526,7 @@ curl -G http://127.0.0.1:8080/artists --data-urlencode "path=/home/me/Music"
 `track_count` counts the tracks whose artist tag is the artist, `albums` holds full album
 objects and `loose_tracks` the artist's tracks without an album tag.
 
-### `GET /search?path=…&query=…`
+#### `GET /search?path=…&query=…`
 
 Scans the folder and returns what matches the text, ignoring case: tracks whose title, artist,
 album or album artist contains it, albums whose name or artist contains it, and artists whose
@@ -282,27 +544,27 @@ curl -G http://127.0.0.1:8080/search --data-urlencode "path=/home/me/Music" --da
 }
 ```
 
-### `GET /cover?path=…`
+#### `GET /cover?path=…`
 
-Answers the cover image of an audio file with its content type (see [Covers](#covers)), or 404
-`no cover image`.
+Answers the cover image of an audio file with its content type (see [Server covers](#server-covers)),
+or 404 `no cover image`.
 
 ```sh
 curl -G http://127.0.0.1:8080/cover --data-urlencode "path=/home/me/Music/Daft Punk/Discovery/01 One More Time.flac" -o cover.jpg
 ```
 
-### `GET /stream?path=…`
+#### `GET /stream?path=…`
 
-Answers the audio file itself (see [Playback](#playback)).
+Answers the audio file itself (see [Playback in a browser](#playback-in-a-browser)).
 
 ```sh
 curl -G http://127.0.0.1:8080/stream --data-urlencode "path=/home/me/Music/Daft Punk/Discovery/01 One More Time.flac" -H "Range: bytes=0-1023" -o start.flac
 ```
 
-### `GET /lookup?path=…`
+#### `GET /lookup?path=…`
 
 Looks the track up on MusicBrainz by its artist and title tags, with its album as a hint (see
-[Online extras](#online-extras)).
+[Server online extras](#server-online-extras)).
 
 ```sh
 curl -G http://127.0.0.1:8080/lookup --data-urlencode "path=/home/me/Music/Daft Punk/Discovery/01 One More Time.flac"
@@ -337,7 +599,7 @@ has no artist tag, 404 `no matching recording found` when nothing matches confid
 `online lookup unavailable` when MusicBrainz cannot be reached or refuses the request, and 403
 `online extras are turned off` with `RUSTMUSIC_ONLINE=false`.
 
-### Errors
+#### Errors
 
 Every error is a JSON object with a `message` in English:
 
@@ -353,11 +615,11 @@ Every error is a JSON object with a `message` in English:
 | 500 | Anything else, for example a folder that cannot be read. Details go to the log only. | `internal server error` |
 | 502 | MusicBrainz could not be reached or refused the request (`/lookup`). | `online lookup unavailable` |
 
-## How albums and artists are built
+### How albums and artists are built
 
-For every supported audio file found in the folder and its sub-folders (symbolic links are not
-followed), the tags and audio properties are read with the [`lofty`](https://crates.io/crates/lofty)
-crate. Then:
+The player and the server group tracks the same way. For every supported audio file found in
+the folder and its sub-folders (symbolic links are not followed), the tags and audio
+properties are read with the [`lofty`](https://crates.io/crates/lofty) crate. Then:
 
 - **Albums.** Tracks without an album tag belong to no album. For the others:
   - Within one folder, when any track of an album name carries an album-artist tag, that tag
@@ -384,7 +646,7 @@ crate. Then:
   run and every system for the same input, and changes when a file is moved or a tag is
   renamed.
 
-## Covers
+### Server covers
 
 `GET /cover?path=…` answers the cover of an audio file from the first source that has one:
 
@@ -395,7 +657,7 @@ crate. Then:
    exist, the order of that list decides.
 3. **The Cover Art Archive**, only when online extras are on and the file has an artist (or
    album-artist) tag and an album tag: the front cover (500 pixels) of the matching release
-   group (see [Online extras](#online-extras)).
+   group (see [Server online extras](#server-online-extras)).
 
 Only real images are served: the content type of an embedded picture or a downloaded cover is
 recognised from its bytes (JPEG, PNG, GIF, WebP or BMP), whatever type the file or the server
@@ -406,7 +668,7 @@ Folder images get the type of their extension. Every answer of the server carrie
 Otherwise the answer is 404 `no cover image`. An online failure is never an error here: it is a
 404 too. Covers are only read when `/cover` is called, never during a scan.
 
-## Playback
+### Playback in a browser
 
 `GET /stream?path=…` answers the audio file itself with the content type of its format (for
 example `audio/mpeg`, `audio/flac` or `audio/ogg`) and supports `Range` requests: a request
@@ -417,11 +679,11 @@ therefore play and seek a track directly:
 <audio controls src="http://127.0.0.1:8080/stream?path=%2Fhome%2Fme%2FMusic%2Fsong.mp3"></audio>
 ```
 
-Only files with a [supported extension](#supported-audio-formats) are served. Whether the
-browser can decode the format is up to the browser (MP3, AAC/M4A, FLAC, WAV, Ogg Vorbis and
-Opus play in most browsers; APE, WavPack and Musepack usually do not).
+Only files with a supported extension (the extensions in [Audio formats](#audio-formats)) are
+served. Whether the browser can decode the format is up to the browser (MP3, AAC/M4A, FLAC,
+WAV, Ogg Vorbis and Opus play in most browsers; APE, WavPack and Musepack usually do not).
 
-## Online extras
+### Server online extras
 
 Two things can use the internet, and only when they are asked for: step 3 of `/cover` and
 `/lookup`. Scans and everything else are purely local and never wait for the network.
@@ -432,10 +694,10 @@ Two things can use the internet, and only when they are asked for: step 3 of `/c
 - **To whom.** Search requests go to the MusicBrainz web service (`musicbrainz.org`); cover
   images come from the Cover Art Archive (`coverartarchive.org`, which redirects to the
   Internet Archive where the images are stored). Neither needs a key or an account. Every
-  request carries the User-Agent `RustMusic/4.0.0 ( https://github.com/notneedles/RustMusic )`,
+  request carries the User-Agent `RustMusic/5.0.0 ( https://github.com/notneedles/RustMusic )`,
   as MusicBrainz asks.
 - **One request per second.** MusicBrainz asks every application to send at most one request
-  per second, and blocks addresses that send more. RustMusic sends at most one MusicBrainz
+  per second, and blocks addresses that send more. The server sends at most one MusicBrainz
   request per second for the whole program and queues the others; a request that would have to
   wait more than about 15 seconds gives up (404 for a cover, 502 for a lookup). When a client
   opens a large library for the first time and asks for the covers of many albums without a
@@ -446,8 +708,8 @@ Two things can use the internet, and only when they are asked for: step 3 of `/c
 - **Caching.** Results are kept in memory: the release group found for an artist and album
   (24 hours; "not found" for one hour), up to 256 cover images (64 MB in all), and up to 2,048
   lookups (24 hours; "not found" for one hour). Asking again for the same album or track sends
-  nothing. Nothing from the internet is ever written to disk or into your files, and local tags
-  are never overridden by online data.
+  nothing. The server never writes anything from the internet to disk or into your files, and
+  local tags are never overridden by online data.
 - **Confidence.** A release group is used only when its title is the album name (ignoring case
   and punctuation) and its artist credit, or one credited artist, is the tagged artist or is
   contained in it. A recording is used only when its title is the tagged title (a trailing part
@@ -458,21 +720,14 @@ Two things can use the internet, and only when they are asked for: step 3 of `/c
   of their [commercial plans](https://metabrainz.org/supporters/account-type) (see the
   [MusicBrainz API page](https://musicbrainz.org/doc/MusicBrainz_API)). Its data is published
   under open licences; cover images belong to their respective owners.
-- **Turning them off.** Set `RUSTMUSIC_ONLINE=false`: the program then makes no outgoing request
+- **Turning them off.** Set `RUSTMUSIC_ONLINE=false`: the server then makes no outgoing request
   of any kind, `/cover` uses only local images and `/lookup` answers 403.
 
-## Supported audio formats
-
-Files are recognised by their extension (in any case): `aac`, `aif`, `aiff`, `ape`, `flac`,
-`m4a`, `mp3`, `mpc`, `ogg`, `opus`, `spx`, `wav`, `wv`. That is MPEG audio, FLAC, WAV, AIFF,
-MP4/M4A, AAC (ADTS), Ogg Vorbis, Opus, Speex, Monkey's Audio, WavPack and Musepack. WMA is not
-supported.
-
-## Behaviour worth knowing
+### Behaviour worth knowing
 
 - **Loopback by default.** The server listens on `127.0.0.1`, so only programs on the same
   computer can reach it. Set `RUSTMUSIC_HOST=0.0.0.0` (or another address) to reach it from
-  other computers. RustMusic has no authentication: anyone who can reach it can list and
+  other computers. The server has no authentication: anyone who can reach it can list and
   download the audio files the server's user can read and trigger online lookups. Use a library
   root and a firewall when you open it to a network.
 - **`Host` check.** While the server listens on a loopback address, it accepts only requests
@@ -498,36 +753,114 @@ supported.
 - **Large folders.** A scan answers when the whole folder has been read. The first scan of a
   large library can take a while, so give your client a generous timeout, or scan it folder by
   folder.
-- **No storage.** RustMusic writes nothing to disk.
+- **No storage.** The server writes nothing to disk.
+
+## Build from source
+
+You need Rust 1.100 or later (install it with [rustup](https://rustup.rs)). On Linux, the
+player also needs the ALSA development files and `pkg-config` to build (on Debian and Ubuntu:
+`sudo apt install libasound2-dev pkg-config`); the server needs nothing else.
+
+```sh
+git clone https://github.com/notneedles/RustMusic.git
+cd RustMusic
+cargo build --release --locked --workspace
+./target/release/rustmusic          # the player
+./target/release/rustmusic-server   # the server
+```
+
+`cargo run --release -p rustmusic` builds and starts the player in one step, and
+`cargo run --release -p rustmusic-server` the server. `cargo build --release -p rustmusic-server`
+builds only the server, without any window or sound library.
+
+The repository is a Cargo workspace with one version and one `Cargo.lock`:
+
+| Folder          | Package            | What it is |
+| --------------- | ------------------ | ---------- |
+| `crates/core`   | `rustmusic-core`   | The shared library: scanning, tags, albums and artists, covers, the MusicBrainz and Cover Art Archive client. No window, sound or HTTP server. |
+| `crates/server` | `rustmusic-server` | The HTTP server (program `rustmusic-server`). |
+| `crates/player` | `rustmusic`        | The desktop player (program `rustmusic`), written with [egui](https://github.com/emilk/egui) and [rodio](https://github.com/RustAudio/rodio). |
+
+On Windows, both programs carry the icon in `assets/icon.ico`, embedded by their `build.rs`
+when they are built on Windows. The player bundles the Inter font from `assets/fonts/`.
 
 ## Development
 
 ```sh
 cargo fmt --all --check
-cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
 ```
 
-The unit tests live next to the code in `src/`. The integration tests in `tests/api.rs` start
-the server in-process on a temporary folder of WAV and MP3 files that the tests generate (one
-of them with an embedded picture), against a mock MusicBrainz and Cover Art Archive
-([wiremock](https://crates.io/crates/wiremock)); `tests/startup.rs` starts the binary itself.
-None of them needs internet access or a real music file.
+The tests need no internet access and no real music file:
+
+- Unit tests live next to the code in each crate's `src/`.
+- `crates/server/tests/api.rs` starts the server in-process on a temporary folder of WAV and
+  MP3 files that the tests generate, against a mock MusicBrainz and Cover Art Archive
+  ([wiremock](https://crates.io/crates/wiremock)); `crates/server/tests/startup.rs` starts the
+  `rustmusic-server` program itself.
+- `crates/player/tests/ui.rs` drives the player's interface with
+  [egui_kittest](https://crates.io/crates/egui_kittest) on a generated library, with a fake
+  sound output.
+- `crates/player/tests/rtl.rs` checks the layout of Hebrew and Arabic names with real fonts.
+  It only runs on Linux and needs the Noto fonts (`sudo apt install fonts-noto-core`); without
+  them it fails rather than skipping.
+
+The player has a self-test that opens the real window on a small generated library, visits
+the pages, draws frames and exits with status 0 when everything worked:
+
+```sh
+cargo run -p rustmusic -- --self-test
+```
+
+On a Linux machine without a screen, run it under Xvfb with Mesa's software drivers
+(`sudo apt install xvfb libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri`):
+
+```sh
+xvfb-run -a -s "-screen 0 1280x800x24" target/debug/rustmusic --self-test
+```
+
+Screenshots of the main screens are rendered by an ignored test, into the folder named by
+`SCREENSHOT_DIR` (or `target/screenshots`). It needs a wgpu adapter; Mesa's software Vulkan
+(lavapipe) is enough, and the Noto fonts give the sample names in other scripts:
+
+```sh
+SCREENSHOT_DIR=$PWD/screenshots cargo test --locked -p rustmusic --test screenshots -- --ignored --nocapture
+```
 
 GitHub Actions:
 
-- `.github/workflows/ci.yml` runs formatting, clippy and the tests on Linux for every push and
-  pull request.
-- `.github/workflows/release.yml` builds the release archives. For each target (Linux x86_64
-  with musl, Windows x86_64, macOS on Apple Silicon) it runs the tests, builds the release
-  binary, smoke-tests it (started with no configuration except `RUSTMUSIC_ONLINE=false` and a
-  free port, it must answer `/health` with the right version, refuse a foreign `Host` and list
-  an empty folder), checks on Windows that `rustmusic.exe` carries the icon, and packages it. Pushing a tag that is exactly the version in `Cargo.toml`
-  (for example `4.0.0`) also creates the GitHub release with the archives, `SHA256SUMS.txt` and
-  that version's section of `CHANGELOG.md` as notes, or adds the files to the release if it
-  already exists. Starting the workflow by hand is a dry run that only keeps the archives as
-  workflow artifacts.
+- `.github/workflows/ci.yml` runs on Linux for every push and pull request: formatting,
+  clippy, the tests, a check that the server pulls in no window or sound crate, and the
+  player's self-test under Xvfb. A second job renders the screenshots and keeps them as the
+  `screenshots` artifact.
+- `.github/workflows/release.yml` builds the release archives:
+  - Linux: the tests, the player built against glibc on Ubuntu 22.04 (the log shows the
+    glibc version and the libraries it links), `rustmusic-server` built statically for musl
+    (checked), the server's smoke test and the player's self-test under Xvfb.
+  - Windows: the tests, both programs built with the C runtime linked in (checked: neither
+    refers to `VCRUNTIME140.dll`), a check of the icon and version information of both, the
+    smoke test and the self-test.
+  - macOS on Apple Silicon: the tests, `RustMusic.app` (with `Info.plist`, an icon made from
+    `assets/icon.png`, and an ad-hoc signature), the smoke test and the self-test of the
+    bundled player.
 
-## Licence
+  The smoke test starts `rustmusic-server` with no configuration except
+  `RUSTMUSIC_ONLINE=false` and a free port; it must answer `/health` with the right version,
+  refuse a foreign `Host` and list an empty folder. Each archive's contents are listed in the
+  log and checked. Pushing a tag that is exactly the workspace version (for example `5.0.0`)
+  also creates the GitHub release with the three archives, `SHA256SUMS.txt` and that version's
+  section of `CHANGELOG.md` as notes, or adds the files to the release if it already exists.
+  Starting the workflow by hand is a dry run that only keeps the archives as workflow
+  artifacts; it can build all systems, Linux only, Windows only, or Linux and Windows.
+
+## Licence and credits
 
 RustMusic is released under the [MIT License](LICENSE).
+
+- The player's interface font is [Inter](https://rsms.me/inter/), by the Inter Project
+  Authors, under the SIL Open Font License 1.1 (`assets/fonts/Inter-LICENSE.txt`, also in each
+  release archive).
+- Album information and covers found online come from [MusicBrainz](https://musicbrainz.org)
+  and the [Cover Art Archive](https://coverartarchive.org). MusicBrainz's data is published
+  under open licences; cover images belong to their respective owners.
