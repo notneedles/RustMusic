@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 uses version numbers of the form `MAJOR.MINOR.PATCH`. Versions before 3.0.0 were development
 versions without a changelog.
 
+## [5.3.1] - 2026-12-05
+
+The sidebar and the queue fill their side of the window, a highlighted track row is a little
+wider than the lines between rows, and the player has its plain name on Windows. The server,
+its routes and its answers are unchanged.
+
+### Changed
+
+- **The sidebar and the queue panel (Playing Next) now fill their side of the window** from
+  top to bottom, instead of floating with a gap around them: no black border above, below or
+  beside them any more. They keep their colour, their width and the place of everything in
+  them, with a thin line where they meet the page.
+- **Track rows**: the rounded fill of a hovered or selected row is now a little wider than the
+  lines between the rows, which sit inside it.
+- On Windows the player is now named "RustMusic" in the taskbar and Task Manager (it was
+  "RustMusic music player").
+
 ## [5.3.0] - 2026-12-05
 
 The player keeps itself up to date: when the computer is online, it looks for a new version on
@@ -448,6 +465,7 @@ albums and artists stay the ones of the 2.x versions, but several answers change
   (`RUSTMUSIC_HOST`) to serve other host names.
 - `GET /` returns a different welcome message and a `version` field.
 
+[5.3.1]: https://github.com/notneedles/RustMusic/releases/tag/5.3.1
 [5.3.0]: https://github.com/notneedles/RustMusic/releases/tag/5.3.0
 [5.2.0]: https://github.com/notneedles/RustMusic/releases/tag/5.2.0
 [5.1.0]: https://github.com/notneedles/RustMusic/releases/tag/5.1.0

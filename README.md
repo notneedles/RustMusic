@@ -151,7 +151,7 @@ read"; click it to see which files and why.
 
 ### The sidebar and the home page
 
-The sidebar is a rounded panel on the left. From top to bottom it has the icon and name of
+The sidebar fills the left side of the window. From top to bottom it has the icon and name of
 the program, **Search**, **Home**, then under **Library**: **Recently Added**, **Artists**,
 **Albums** and **Tracks**.
 At the bottom are the numbers of tracks and albums (or the progress of a scan), the link to
@@ -255,9 +255,10 @@ with a short message.
 
 ### The queue
 
-The queue button on the right of the player opens **Playing Next**, a rounded panel on the
-right of the window. It shows the track that plays and the tracks after it, in the order they
-will play. Double-click one to play it. The button shows a dot while the panel is open.
+The queue button on the right of the player opens **Playing Next**, a panel that fills the
+right side of the window from top to bottom. It shows the track that plays and the tracks
+after it, in the order they will play. Double-click one to play it. The button shows a dot
+while the panel is open.
 
 The tracks after the current one can be changed without interrupting it:
 
@@ -603,7 +604,7 @@ run the server must start `rustmusic-server` now (see [CHANGELOG.md](CHANGELOG.m
    .\rustmusic-server.exe      # Windows
    ```
 
-   It logs `RustMusic 5.3.0 listening on http://127.0.0.1:8080` and runs until you stop it
+   It logs `RustMusic 5.3.1 listening on http://127.0.0.1:8080` and runs until you stop it
    (Ctrl+C). That is all: no setting is required.
 3. Ask for the tracks of a music folder:
 
@@ -649,7 +650,7 @@ All routes answer `GET` requests. Lists and errors are JSON with `snake_case` fi
 | Route      | Parameters                                   | Answer |
 | ---------- | -------------------------------------------- | ------ |
 | `/`        | none                                         | Welcome message and version. |
-| `/health`  | none                                         | `{"status": "ok", "version": "5.3.0", "online": true}` |
+| `/health`  | none                                         | `{"status": "ok", "version": "5.3.1", "online": true}` |
 | `/favicon.ico` | none                                     | The RustMusic icon (`image/x-icon`). |
 | `/tracks`  | `path`: folder                               | The tracks of the folder and the files that could not be read. |
 | `/albums`  | `path`: folder                               | The albums of the folder and the files that could not be read. |
@@ -670,10 +671,10 @@ curl http://127.0.0.1:8080/
 ```
 
 ```json
-{ "message": "Welcome to RustMusic 5.3.0", "version": "5.3.0" }
+{ "message": "Welcome to RustMusic 5.3.1", "version": "5.3.1" }
 ```
 
-`/health` answers `{"status": "ok", "version": "5.3.0", "online": true}`, where `online` says
+`/health` answers `{"status": "ok", "version": "5.3.1", "online": true}`, where `online` says
 whether the online extras are turned on. It never contacts anything.
 
 `/favicon.ico` answers the RustMusic icon, so a browser tab pointed at the server shows it. It
@@ -964,7 +965,7 @@ Two things can use the internet, and only when they are asked for: step 3 of `/c
 - **To whom.** Search requests go to the MusicBrainz web service (`musicbrainz.org`); cover
   images come from the Cover Art Archive (`coverartarchive.org`, which redirects to the
   Internet Archive where the images are stored). Neither needs a key or an account. Every
-  request carries the User-Agent `RustMusic/5.3.0 ( https://github.com/notneedles/RustMusic )`,
+  request carries the User-Agent `RustMusic/5.3.1 ( https://github.com/notneedles/RustMusic )`,
   as MusicBrainz asks.
 - **One request per second.** MusicBrainz asks every application to send at most one request
   per second, and blocks addresses that send more. The server sends at most one MusicBrainz
@@ -1162,7 +1163,7 @@ GitHub Actions:
   The smoke test starts `rustmusic-server` with no configuration except
   `RUSTMUSIC_ONLINE=false` and a free port; it must answer `/health` with the right version,
   refuse a foreign `Host` and list an empty folder. Each archive's contents are listed in the
-  log and checked. Pushing a tag that is exactly the workspace version (for example `5.3.0`)
+  log and checked. Pushing a tag that is exactly the workspace version (for example `5.3.1`)
   also creates the GitHub release with the three archives, `SHA256SUMS.txt` and that version's
   section of `CHANGELOG.md` as notes, or adds the files to the release if it already exists.
   Starting the workflow by hand is a dry run that only keeps the archives as workflow
