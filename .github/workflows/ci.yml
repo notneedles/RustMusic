@@ -28,11 +28,13 @@ jobs:
       - name: Install the system packages
         run: |
           # ALSA headers for the audio crates; Xvfb, Mesa (software Vulkan and OpenGL) and
-          # the X keyboard library to open the player's window without a screen.
+          # the X keyboard library to open the player's window without a screen; Noto fonts for
+          # the right-to-left layout test.
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libasound2-dev pkg-config \
-            xvfb libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri
+            xvfb libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri \
+            fonts-noto-core
       - name: Install Rust
         id: rust
         run: |
