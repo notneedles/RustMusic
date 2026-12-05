@@ -519,6 +519,12 @@ impl PlayerApp {
                 // their title row above their scroll area.
                 let detail = matches!(self.page, Page::Album(_) | Page::Artist(_));
                 let inner = ui.max_rect();
+                // The page area: the panel's rectangle (its response can be larger, since the
+                // scroll areas reach into its margins).
+                self.page_area = Some(Rect::from_min_max(
+                    inner.min - vec2(margin, f32::from(PAGE_TOP)),
+                    inner.max + vec2(margin, 0.0),
+                ));
                 if !detail {
                     self.top_bar(ui);
                     ui.add_space(10.0);
@@ -555,7 +561,7 @@ impl PlayerApp {
                     self.floating_page_buttons(ui, inner);
                 }
             });
-        let area = shown.response.rect;
+        let area = self.page_area.unwrap_or(shown.response.rect);
         self.page_area = Some(area);
         area
     }
