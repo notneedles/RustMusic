@@ -130,6 +130,24 @@ jobs:
           echo "BINARY=$PWD/$binary" >> "$GITHUB_ENV"
           ls -l "$binary"
           if command -v file >/dev/null; then file "$binary"; fi
+      - name: Check that the Windows executable carries the icon
+        if: runner.os == 'Windows'
+        run: |
+          # 7-Zip lists the resources of a PE file as .rsrc/<type>/<name> entries.
+          listing=$(7z l "$BINARY")
+          resources=$(printf '%s\n' "$listing" | grep -i '\.rsrc' || true)
+          printf '%s\n' "$resources"
+          if ! printf '%s\n' "$resources" | grep -q 'GROUP_ICON'; then
+            echo "::error::rustmusic.exe has no icon group resource"
+            exit 1
+          fi
+          # 7-Zip shows the version information as .rsrc/version.txt.
+          if ! printf '%s\n' "$resources" | grep -qi 'version'; then
+            echo "::error::rustmusic.exe has no version information resource"
+            exit 1
+          fi
+          7z e -so "$BINARY" '.rsrc\version.txt' | tr -d '\000\r' | grep -E 'ProductName|FileDescription|FileVersion|ProductVersion' || true
+          echo "icon and version resources found"
       - name: Check that the Linux binary is statically linked
         if: runner.os == 'Linux'
         run: |
@@ -149,24 +167,15 @@ jobs:
           set -u
           work=$(mktemp -d)
           cd "$work" # an empty folder, so no .env file is read
+          mkdir empty
+          folder="$work/empty"
+          if [ "$RUNNER_OS" = "Windows" ]; then folder=$(cygpath -w "$folder"); fi
 
-          echo "--- without credentials"
-          status=0
-          env -u SPOTIFY_CLIENT_ID -u SPOTIFY_CLIENT_SECRET "$BINARY" > out.txt 2> err.txt || status=$?
-          cat err.txt
-          if [ "$status" -eq 0 ]; then
-            echo "::error::the binary started without credentials"
-            exit 1
-          fi
-          grep -q "SPOTIFY_CLIENT_ID is required" err.txt
-          echo "exit status $status, as expected"
-
-          echo "--- with dummy credentials"
+          echo "--- without configuration, online extras off"
           python=python3
           if [ "$RUNNER_OS" = "Windows" ]; then python=python; fi
           port=$("$python" -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-          SPOTIFY_CLIENT_ID=dummy-id SPOTIFY_CLIENT_SECRET=dummy-secret RUSTMUSIC_PORT="$port" \
-            "$BINARY" > server.log 2>&1 &
+          RUSTMUSIC_ONLINE=false RUSTMUSIC_PORT="$port" "$BINARY" > server.log 2>&1 &
           pid=$!
           stop() {
             kill "$pid" 2>/dev/null || true
@@ -186,11 +195,17 @@ jobs:
           body=$(cat health.json)
           echo "GET /health: $code $body"
           [ "$code" = "200" ]
-          [ "$body" = "{\"status\":\"ok\",\"version\":\"$VERSION\"}" ]
+          [ "$body" = "{\"status\":\"ok\",\"version\":\"$VERSION\",\"online\":false}" ]
 
           code=$(curl -sS -o host.json -w '%{http_code}' -H "Host: evil.example:$port" "$url/health")
           echo "GET /health with a foreign Host: $code $(cat host.json)"
           [ "$code" = "403" ]
+
+          code=$(curl -sS -o tracks.json -w '%{http_code}' -G --data-urlencode "path=$folder" "$url/tracks")
+          body=$(cat tracks.json)
+          echo "GET /tracks of an empty folder ($folder): $code $body"
+          [ "$code" = "200" ]
+          [ "$body" = '{"tracks":[],"skipped":[]}' ]
           echo "smoke test passed"
       - name: Package
         run: |
