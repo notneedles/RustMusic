@@ -66,8 +66,13 @@ jobs:
             ${{ runner.os }}-workspace-nodebug-${{ steps.rust.outputs.version }}-
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
+      # The test hooks of the updater, and the program and the test that only exist with them.
+      - run: cargo clippy -p rustmusic --all-targets --features update-test-hooks --locked --keep-going -- -D warnings
       - name: Build the tests and the programs
-        run: cargo test --workspace --locked --no-run && cargo build --workspace --locked
+        run: |
+          cargo test --workspace --locked --no-run
+          cargo test -p rustmusic --features update-test-hooks --locked --no-run
+          cargo build --workspace --locked
       # Saved once everything is built, even when a later step fails, so that the next run
       # does not compile everything again.
       - uses: actions/cache/save@v6
@@ -79,7 +84,7 @@ jobs:
             ~/.cargo/git/db/
             target/
           key: ${{ runner.os }}-workspace-nodebug-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
-      - name: The server pulls in no window or audio crate
+      - name: The server pulls in no window, audio or update crate
         run: |
           crates=$(cargo tree --locked -p rustmusic-server -e normal,build --prefix none --format '{p}' | cut -d' ' -f1 | sort -u)
           echo "$crates" | tr '\n' ' '
@@ -88,8 +93,15 @@ jobs:
             echo "::error::rustmusic-server depends on a window or audio crate"
             exit 1
           fi
-          echo "rustmusic-server: $(echo "$crates" | wc -l) crates, none of them for a window or sound"
+          # The player's updater (archives and checksums) is not the server's business.
+          if echo "$crates" | grep -E -x 'zip|tar|sha2'; then
+            echo "::error::rustmusic-server depends on a crate of the player's updater"
+            exit 1
+          fi
+          echo "rustmusic-server: $(echo "$crates" | wc -l) crates, none of them for a window, sound or updates"
       - run: cargo test --workspace --locked --no-fail-fast
+      - name: The update from start to end, against a fake GitHub
+        run: cargo test --locked -p rustmusic --features update-test-hooks --test update -- --nocapture
       - name: Media controls on a private D-Bus session bus (MPRIS)
         run: |
           timeout 300 dbus-run-session -- \

@@ -49,6 +49,7 @@ jobs:
       linux: ${{ steps.systems.outputs.linux }}
       windows: ${{ steps.systems.outputs.windows }}
       macos: ${{ steps.systems.outputs.macos }}
+      update_matrix: ${{ steps.systems.outputs.update_matrix }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -94,10 +95,18 @@ jobs:
             *) echo "::error::unknown choice of systems: $choice"; exit 1 ;;
           esac
           echo "systems: $choice (Linux $linux, Windows $windows, macOS $macos)"
+          # The systems of the check against the real GitHub (the job "update from GitHub").
+          systems=()
+          if [ "$linux" = true ]; then systems+=('{"name":"Linux","os":"ubuntu-22.04"}'); fi
+          if [ "$windows" = true ]; then systems+=('{"name":"Windows","os":"windows-latest"}'); fi
+          if [ "$macos" = true ]; then systems+=('{"name":"macOS","os":"macos-latest"}'); fi
+          matrix="{\"include\":[$(IFS=,; echo "${systems[*]}")]}"
+          echo "update check matrix: $matrix"
           {
             echo "linux=$linux"
             echo "windows=$windows"
             echo "macos=$macos"
+            echo "update_matrix=$matrix"
           } >> "$GITHUB_OUTPUT"
       - name: Extract the release notes from CHANGELOG.md
         env:
@@ -169,6 +178,8 @@ jobs:
             release-linux-${{ steps.rust.outputs.version }}-
       - name: Test the workspace
         run: cargo test --workspace --locked
+      - name: The update from start to end, against a fake GitHub
+        run: cargo test --locked -p rustmusic --features update-test-hooks --test update -- --nocapture
       - name: Test the server for musl
         run: cargo test --locked -p rustmusic-server --target "$MUSL"
       - name: Build
@@ -221,6 +232,9 @@ jobs:
             echo "::error::the player's self-test failed (exit status $status)"
             exit 1
           fi
+      - name: The shipped player asks the real GitHub, without the test hooks
+        # No display is needed: --update opens no window.
+        run: .github/scripts/check-shipped-update.sh "$PLAYER"
       - name: Package
         run: |
           name="rustmusic-$VERSION-x86_64-unknown-linux-gnu"
@@ -281,6 +295,9 @@ jobs:
             release-windows-${{ steps.rust.outputs.version }}-
       - name: Test the workspace
         run: cargo test --workspace --locked --target "$TARGET"
+      - name: The update from start to end, against a fake GitHub
+        # Here the copy of rustmusic.exe that runs replaces its own file while it runs.
+        run: cargo test --locked -p rustmusic --features update-test-hooks --test update --target "$TARGET" -- --nocapture
       - name: Build
         run: |
           cargo build --release --locked --workspace --target "$TARGET"
@@ -358,6 +375,8 @@ jobs:
             echo "::error::the player's self-test failed (exit status $status)"
             exit 1
           fi
+      - name: The shipped player asks the real GitHub, without the test hooks
+        run: .github/scripts/check-shipped-update.sh "$PLAYER"
       - name: Package
         run: |
           name="rustmusic-$VERSION-$TARGET"
@@ -416,6 +435,8 @@ jobs:
             release-macos-${{ steps.rust.outputs.version }}-
       - name: Test the workspace
         run: cargo test --workspace --locked --target "$TARGET"
+      - name: The update from start to end, against a fake GitHub
+        run: cargo test --locked -p rustmusic --features update-test-hooks --test update --target "$TARGET" -- --nocapture
       - name: Build
         run: |
           cargo build --release --locked --workspace --target "$TARGET"
@@ -516,6 +537,8 @@ jobs:
             echo "::error::the player's self-test failed (exit status $status)"
             exit 1
           fi
+      - name: The shipped player asks the real GitHub, without the test hooks
+        run: .github/scripts/check-shipped-update.sh "$APP/Contents/MacOS/rustmusic"
       - name: Package
         run: |
           cd dist
@@ -537,6 +560,108 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+
+  # The update against the real GitHub: a player built with the test hooks, told that it is
+  # 0.0.1, updates a copy of itself to the latest published release. This goes through the
+  # release found by the repository's number, the redirect to GitHub's file host, the sums
+  # file, the real archive layout and the swap. The publishing job does not wait for it, so a
+  # network hiccup here cannot hold up a release.
+  update-from-github:
+    name: update from GitHub (${{ matrix.name }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.update_matrix) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install the system packages
+        if: runner.os == 'Linux'
+        run: |
+          # ALSA for the player's audio crates (to build it, and to start the downloaded one).
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
+      - name: Install Rust
+        id: rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: update-check-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            update-check-${{ runner.os }}-${{ steps.rust.outputs.version }}-
+      - name: Build the player with the test hooks
+        run: cargo build --locked -p rustmusic --bin rustmusic --features update-test-hooks
+      - name: Update a copy from the latest release on GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUSTMUSIC_UPDATE_PRETEND_VERSION: "0.0.1"
+          RUSTMUSIC_UPDATE_TOKEN: ${{ github.token }}
+          RUST_LOG: info
+        run: |
+          latest=$(gh release view --json tagName --jq .tagName)
+          echo "latest published release: $latest"
+          work="$RUNNER_TEMP/update-check"
+          rm -rf "$work"
+          mkdir -p "$work"
+          case "$RUNNER_OS" in
+            Windows)
+              program="$work/rustmusic.exe"
+              cp target/debug/rustmusic.exe "$program"
+              ;;
+            macOS)
+              # A made-up bundle: the whole bundle is replaced, keeping its name.
+              mkdir -p "$work/Check.app/Contents/MacOS"
+              program="$work/Check.app/Contents/MacOS/rustmusic"
+              cp target/debug/rustmusic "$program"
+              ;;
+            *)
+              program="$work/rustmusic"
+              cp target/debug/rustmusic "$program"
+              ;;
+          esac
+          set +e
+          "$program" --update > "$work/update.log" 2>&1
+          status=$?
+          set -e
+          cat "$work/update.log"
+          echo "exit status: $status"
+          if [ "$status" -ne 0 ]; then
+            echo "::error::--update ended with status $status"
+            exit 1
+          fi
+          "$program" --version > "$work/version.log" 2>&1
+          answer=$(tr -d '\r' < "$work/version.log")
+          echo "the copy now says: $answer"
+          if [ "$answer" != "rustmusic $latest" ]; then
+            echo "::error::the copy says \"$answer\" instead of \"rustmusic $latest\""
+            exit 1
+          fi
+          if [ "$RUNNER_OS" = macOS ]; then
+            plist="$work/Check.app/Contents/Info.plist"
+            plutil -p "$plist"
+            bundle_version=$(plutil -extract CFBundleShortVersionString raw "$plist")
+            identifier=$(plutil -extract CFBundleIdentifier raw "$plist")
+            if [ "$bundle_version" != "$latest" ] || [ "$identifier" != io.github.notneedles.rustmusic ]; then
+              echo "::error::Check.app/Contents/Info.plist is not the one of the release"
+              exit 1
+            fi
+            codesign --verify --deep --strict --verbose=2 "$work/Check.app"
+          fi
+          ls -la "$work"
 
   release:
     name: publish the release
