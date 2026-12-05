@@ -499,6 +499,9 @@ fn settings_switches_are_remembered() {
         harness.state().settings().online,
         "the test settings had it off"
     );
+    // The Appearance section is below the fold of the settings page.
+    harness.get_by_label("Light").scroll_to_me();
+    harness.run_ok();
     harness.get_by_label("Light").click();
     harness.run_ok();
     assert_eq!(harness.state().settings().theme, Theme::Light);
