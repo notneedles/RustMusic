@@ -17,6 +17,7 @@ use rustmusic_core::covers::{embedded_cover, folder_cover, sniff_image_type};
 use rustmusic_core::online::OnlineClient;
 
 use crate::audio::Repaint;
+use crate::cover_store::{CoverStore, Stored};
 
 /// Side of the square textures, in pixels.
 pub const COVER_PIXELS: u32 = 320;
@@ -114,7 +115,8 @@ pub struct CoverCache {
 
 impl CoverCache {
     /// Starts the worker threads. `online` says whether the Cover Art Archive may be asked.
-    pub fn new(online: bool, repaint: Repaint) -> Self {
+    /// `store` keeps the covers found online on disk (`None`: nothing is written).
+    pub fn new(online: bool, repaint: Repaint, store: Option<CoverStore>) -> Self {
         let (sender, results) = mpsc::channel();
         let local = Jobs::new();
         let online_jobs = Jobs::new();
@@ -137,6 +139,7 @@ impl CoverCache {
         let worker = OnlineWorker {
             jobs: Arc::clone(&online_jobs),
             online: Arc::clone(&online_flag),
+            store,
             sender,
             repaint,
         };
@@ -207,6 +210,14 @@ impl CoverCache {
 
     /// Drops the least recently used textures beyond [`MAX_TEXTURES`].
     fn evict(&mut self) {
+        let held = self
+            .slots
+            .values()
+            .filter(|slot| matches!(slot, Slot::Ready { .. }))
+            .count();
+        if held <= MAX_TEXTURES {
+            return;
+        }
         let mut ready: Vec<(u64, String)> = self
             .slots
             .iter()
@@ -283,6 +294,7 @@ impl LocalWorker {
 struct OnlineWorker {
     jobs: Arc<Jobs>,
     online: Arc<AtomicBool>,
+    store: Option<CoverStore>,
     sender: Sender<Found>,
     repaint: Repaint,
 }
@@ -295,13 +307,35 @@ impl OnlineWorker {
             if self.online.load(Ordering::Relaxed)
                 && let (Some(artist), Some(album)) = (&request.artist, &request.album)
             {
-                if connection.is_none() {
-                    connection = connect();
-                }
-                if let Some((runtime, client)) = &connection {
-                    image = runtime
-                        .block_on(client.cover(artist, album))
-                        .and_then(|cover| decode(&cover.bytes));
+                let stored = self
+                    .store
+                    .as_ref()
+                    .map_or(Stored::Unknown, |store| store.lookup(artist, album));
+                match stored {
+                    Stored::Image(bytes) => image = decode(&bytes),
+                    Stored::NotFound => {}
+                    Stored::Unknown => {
+                        if connection.is_none() {
+                            connection = connect();
+                        }
+                        if let Some((runtime, client)) = &connection {
+                            match runtime.block_on(client.try_cover(artist, album)) {
+                                Ok(Some(cover)) => {
+                                    if let Some(store) = &self.store {
+                                        store.store_image(artist, album, &cover.bytes);
+                                    }
+                                    image = decode(&cover.bytes);
+                                }
+                                Ok(None) => {
+                                    if let Some(store) = &self.store {
+                                        store.store_not_found(artist, album);
+                                    }
+                                }
+                                // Not reachable: nothing is written down, it is asked again later.
+                                Err(_) => {}
+                            }
+                        }
+                    }
                 }
             }
             let _ = self.sender.send((request.key, image));
@@ -392,7 +426,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         crate::fixture::write_library(dir.path(), false).unwrap();
         let ctx = egui::Context::default();
-        let mut cache = CoverCache::new(false, Arc::new(|| {}));
+        let mut cache = CoverCache::new(false, Arc::new(|| {}), None);
         let request = |key: &str, file: &str| CoverRequest {
             key: key.to_owned(),
             file: dir.path().join(file),

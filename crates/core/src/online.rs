@@ -510,11 +510,22 @@ impl OnlineClient {
 
     /// The front cover of the album, from the Cover Art Archive. Every failure gives `None`.
     pub async fn cover(&self, artist: &str, album: &str) -> Option<Arc<CoverImage>> {
+        self.try_cover(artist, album).await.ok().flatten()
+    }
+
+    /// The front cover of the album: `Ok(None)` when the services answered that there is
+    /// none, `Err` when they could not be reached (so that a caller keeping answers on disk
+    /// does not take a network failure for "no cover").
+    pub async fn try_cover(
+        &self,
+        artist: &str,
+        album: &str,
+    ) -> Result<Option<Arc<CoverImage>>, Unavailable> {
         let key = cache_key(&[artist, album]);
         let release_group = match self.release_groups.get(&key) {
             Some(cached) => cached,
             None => {
-                let found = self.find_release_group(artist, album).await.ok()?;
+                let found = self.find_release_group(artist, album).await?;
                 let ttl = if found.is_some() {
                     limits::FOUND_TTL
                 } else {
@@ -523,10 +534,13 @@ impl OnlineClient {
                 self.release_groups.insert(key, found.clone(), ttl);
                 found
             }
-        }?;
+        };
+        let Some(release_group) = release_group else {
+            return Ok(None);
+        };
 
         if let Some(cached) = self.images.get(&release_group) {
-            return cached;
+            return Ok(cached);
         }
         match self.fetch_front_cover(&release_group).await {
             Ok(Some(image)) => {
@@ -538,14 +552,14 @@ impl OnlineClient {
                     limits::FOUND_TTL,
                     weight,
                 );
-                Some(image)
+                Ok(Some(image))
             }
             Ok(None) => {
                 self.images
                     .insert(release_group, None, limits::NOT_FOUND_TTL);
-                None
+                Ok(None)
             }
-            Err(Unavailable) => None,
+            Err(Unavailable) => Err(Unavailable),
         }
     }
 

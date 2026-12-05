@@ -41,7 +41,13 @@ pub trait AudioOutput {
     fn position(&self) -> Duration;
     /// The next event about the file that was started last, if any.
     fn poll_event(&mut self) -> Option<OutputEvent>;
+    /// Tries to open the sound device again (after none was found). The default does nothing.
+    fn reconnect(&mut self) {}
 }
+
+/// The notice shown when every track of the queue failed in a row.
+pub const NOTHING_PLAYABLE: &str = "None of the tracks in the queue could be played. The files may \
+    be missing (for example on a drive that is not connected) or damaged.";
 
 /// Whether something is playing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +66,10 @@ pub struct Playback {
     muted: bool,
     notices: Vec<String>,
     told_no_device: bool,
+    /// Tracks that failed (could not be opened, decoded or played) since one last worked.
+    failed_in_a_row: usize,
+    /// Something was to be started when no device was found; it starts when one appears.
+    waiting_for_device: bool,
 }
 
 impl Playback {
@@ -72,6 +82,8 @@ impl Playback {
             muted: false,
             notices: Vec::new(),
             told_no_device: false,
+            failed_in_a_row: 0,
+            waiting_for_device: false,
         };
         playback.apply_volume();
         playback
@@ -139,7 +151,7 @@ impl Playback {
     /// Plays `tracks` from the one at `start`, and queues the rest of them.
     pub fn play_list(&mut self, tracks: Vec<Track>, start: usize) {
         self.queue.set_items(tracks, start);
-        self.start_current();
+        self.start_fresh();
     }
 
     /// Play when paused or stopped, pause when playing.
@@ -153,7 +165,7 @@ impl Playback {
                 self.output.resume();
                 self.status = Status::Playing;
             }
-            Status::Stopped => self.start_current(),
+            Status::Stopped => self.start_fresh(),
         }
     }
 
@@ -161,12 +173,13 @@ impl Playback {
     pub fn stop(&mut self) {
         self.output.stop();
         self.status = Status::Stopped;
+        self.waiting_for_device = false;
     }
 
     /// Goes to the next track (or stops at the end with repeat off).
     pub fn next(&mut self) {
         if self.queue.advance(Advance::Skip).is_some() {
-            self.start_current();
+            self.start_fresh();
         } else {
             self.stop();
         }
@@ -180,14 +193,14 @@ impl Playback {
             return;
         }
         if self.queue.previous().is_some() {
-            self.start_current();
+            self.start_fresh();
         }
     }
 
     /// Plays the upcoming track `offset` places after the current one.
     pub fn jump_ahead(&mut self, offset: usize) {
         if self.queue.jump_ahead(offset).is_some() {
-            self.start_current();
+            self.start_fresh();
         }
     }
 
@@ -222,6 +235,15 @@ impl Playback {
     /// Reacts to what the output reports: moves on at the end of a track, skips a file that
     /// cannot be decoded. Call it regularly (every frame).
     pub fn tick(&mut self) {
+        if self.waiting_for_device && self.output.is_available() {
+            self.waiting_for_device = false;
+            self.start_fresh();
+        }
+        if self.status != Status::Stopped && !self.output.is_available() {
+            // The device could not be opened after all.
+            self.status = Status::Stopped;
+            self.no_device();
+        }
         // A bounded loop: each event is handled once, and a file that fails at once cannot
         // keep this loop going for more than the length of the queue.
         for _ in 0..=self.queue.len() {
@@ -233,6 +255,7 @@ impl Playback {
             }
             match event {
                 OutputEvent::Finished => {
+                    self.failed_in_a_row = 0;
                     if self.queue.advance(Advance::Ended).is_some() {
                         self.start_current();
                     } else {
@@ -242,11 +265,15 @@ impl Playback {
                 OutputEvent::Failed(reason) => {
                     let title = self.current().map(|track| track.title.clone());
                     log::warn!("cannot decode {title:?}: {reason}");
-                    self.notices.push(format!(
-                        "Skipped “{}”: the file could not be decoded.",
+                    let notice = format!(
+                        "Skipped “{}”: the file could not be opened or decoded.",
                         title.unwrap_or_default()
-                    ));
-                    self.skip_forward();
+                    );
+                    if self.count_failure(notice) {
+                        self.stop();
+                    } else {
+                        self.skip_forward();
+                    }
                 }
             }
         }
@@ -256,12 +283,8 @@ impl Playback {
     /// played. Stops when no track of the queue can be played.
     fn start_current(&mut self) {
         if !self.output.is_available() {
-            if !self.told_no_device {
-                self.notices
-                    .push("No audio device was found, so nothing can be played.".to_owned());
-                self.told_no_device = true;
-            }
             self.status = Status::Stopped;
+            self.no_device();
             return;
         }
         if self.queue.is_empty() {
@@ -279,16 +302,52 @@ impl Playback {
                 self.status = Status::Playing;
                 return;
             }
-            self.notices.push(format!(
+            let notice = format!(
                 "Skipped “{}”: {}",
                 track.title,
                 formats::unplayable_hint(&track.format)
-            ));
+            );
+            if self.count_failure(notice) {
+                break;
+            }
             if self.queue.advance(Advance::Skip).is_none() {
                 break;
             }
         }
         self.stop();
+    }
+
+    /// Starts the current track on the listener's request: earlier failures are forgotten.
+    fn start_fresh(&mut self) {
+        self.failed_in_a_row = 0;
+        self.start_current();
+    }
+
+    /// Counts a track that failed. Only the first failure of a series is told (with `notice`);
+    /// returns true, after telling it once, when every track of the queue has failed in a row,
+    /// so that playback stops instead of going round the queue for ever.
+    fn count_failure(&mut self, notice: String) -> bool {
+        self.failed_in_a_row += 1;
+        if self.failed_in_a_row == 1 {
+            self.notices.push(notice);
+        }
+        if self.failed_in_a_row >= self.queue.len().max(1) {
+            self.notices.push(NOTHING_PLAYABLE.to_owned());
+            self.failed_in_a_row = 0;
+            return true;
+        }
+        false
+    }
+
+    /// No device: tell it once, ask the output to look again, and start when one appears.
+    fn no_device(&mut self) {
+        if !self.told_no_device {
+            self.notices
+                .push("No audio device was found, so nothing can be played.".to_owned());
+            self.told_no_device = true;
+        }
+        self.waiting_for_device = !self.queue.is_empty();
+        self.output.reconnect();
     }
 
     /// Moves past a track that failed, without repeating it.
@@ -470,7 +529,10 @@ mod tests {
         playback.tick();
         assert_eq!(playback.current().unwrap().title, "B");
         let notices = playback.take_notices();
-        assert_eq!(notices, ["Skipped “A”: the file could not be decoded."]);
+        assert_eq!(
+            notices,
+            ["Skipped “A”: the file could not be opened or decoded."]
+        );
         push_event(&log, OutputEvent::Failed("bad data".into()));
         playback.tick();
         assert_eq!(playback.status(), Status::Stopped);
@@ -484,9 +546,85 @@ mod tests {
         playback.play_list(tracks(&["a"]), 0);
         push_event(&log, OutputEvent::Failed("bad".into()));
         playback.tick();
-        assert_eq!(calls(&log), ["start a.mp3", "start a.mp3"]);
-        // With one item and repeat, skipping comes back to it, but only once per event.
+        assert_eq!(calls(&log), ["start a.mp3", "stop"]);
+        assert_eq!(playback.status(), Status::Stopped);
+        assert_eq!(playback.take_notices().len(), 2);
+    }
+
+    #[test]
+    fn a_queue_where_everything_fails_stops_with_one_notice() {
+        for repeat in [RepeatMode::All, RepeatMode::One] {
+            let (mut playback, log) = playback();
+            playback.set_repeat(repeat);
+            playback.play_list(tracks(&["a", "b", "c", "d"]), 0);
+            // The drive is gone: every file fails as soon as it is started.
+            for _ in 0..20 {
+                push_event(&log, OutputEvent::Failed("no such file".into()));
+                playback.tick();
+            }
+            assert_eq!(playback.status(), Status::Stopped, "{repeat:?}");
+            assert_eq!(
+                calls(&log),
+                [
+                    "start a.mp3",
+                    "start b.mp3",
+                    "start c.mp3",
+                    "start d.mp3",
+                    "stop"
+                ],
+                "{repeat:?}"
+            );
+            let notices = playback.take_notices();
+            assert_eq!(notices.len(), 2, "{notices:?}");
+            assert!(notices[0].starts_with("Skipped “A”"), "{notices:?}");
+            assert_eq!(notices[1], NOTHING_PLAYABLE);
+        }
+    }
+
+    #[test]
+    fn a_track_that_plays_resets_the_count_of_failures() {
+        let (mut playback, log) = playback();
+        playback.set_repeat(RepeatMode::All);
+        playback.play_list(tracks(&["a", "b", "c"]), 0);
+        push_event(&log, OutputEvent::Failed("bad".into()));
+        playback.tick();
+        push_event(&log, OutputEvent::Failed("bad".into()));
+        playback.tick();
+        push_event(&log, OutputEvent::Finished);
+        playback.tick();
+        push_event(&log, OutputEvent::Failed("bad".into()));
+        playback.tick();
+        assert_eq!(
+            playback.status(),
+            Status::Playing,
+            "c played, so a and b may fail again"
+        );
+        assert_eq!(
+            playback.take_notices().len(),
+            2,
+            "one per series of failures"
+        );
+    }
+
+    #[test]
+    fn a_device_that_appears_later_is_used() {
+        let (mut output, log) = FakeOutput::with_log();
+        output.available = false;
+        let mut playback = Playback::new(Box::new(output), Rng::new(1));
+        playback.play_list(tracks(&["a"]), 0);
+        assert_eq!(playback.status(), Status::Stopped);
+        assert_eq!(log.lock().unwrap().reconnects, 1);
+        // Headphones are plugged in; the next attempt finds them.
+        log.lock().unwrap().device_after_reconnect = true;
+        playback.toggle();
+        playback.tick();
         assert_eq!(playback.status(), Status::Playing);
+        assert_eq!(calls(&log), ["start a.mp3"]);
+        assert_eq!(
+            playback.take_notices().len(),
+            1,
+            "the missing device was told once"
+        );
     }
 
     #[test]

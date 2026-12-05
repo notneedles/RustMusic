@@ -32,7 +32,7 @@ pub struct FolderPicker {
     current: PathBuf,
     path_text: String,
     listing: Listing,
-    places: Vec<(&'static str, PathBuf)>,
+    places: Vec<(String, PathBuf)>,
     ctx: egui::Context,
 }
 
@@ -47,15 +47,15 @@ impl FolderPicker {
             .map(Path::to_path_buf);
         let mut places = Vec::new();
         if let Some(home) = &home {
-            places.push(("Home", home.clone()));
+            places.push(("Home".to_owned(), home.clone()));
         }
         if let Some(music) = &music {
-            places.push(("Music", music.clone()));
+            places.push(("Music".to_owned(), music.clone()));
         }
         if cfg!(windows) {
-            places.push(("C:", PathBuf::from("C:\\")));
+            places.extend(drives());
         } else {
-            places.push(("Computer", PathBuf::from("/")));
+            places.push(("Computer".to_owned(), PathBuf::from("/")));
         }
         let start = start
             .filter(|path| path.is_dir())
@@ -80,6 +80,13 @@ impl FolderPicker {
     }
 
     fn open(&mut self, folder: PathBuf) {
+        if folder.as_os_str().is_empty() {
+            // "This computer": the drives (Windows only).
+            self.path_text.clear();
+            self.current = folder;
+            self.listing = Listing::Ready(drives());
+            return;
+        }
         let folder = dunce::canonicalize(&folder).unwrap_or(folder);
         self.path_text = folder.to_string_lossy().into_owned();
         self.current = folder.clone();
@@ -135,7 +142,7 @@ impl FolderPicker {
                 ui.add_space(8.0);
 
                 ui.horizontal(|ui| {
-                    let up = self.current.parent().map(Path::to_path_buf);
+                    let up = up_target(&self.current);
                     ui.add_enabled_ui(up.is_some(), |ui| {
                         if widgets::icon_button(
                             ui,
@@ -161,7 +168,7 @@ impl FolderPicker {
 
                 ui.horizontal(|ui| {
                     for (name, path) in &self.places {
-                        if ui.small_button(*name).clicked() {
+                        if ui.small_button(name.as_str()).clicked() {
                             go_to = Some(path.clone());
                         }
                     }
@@ -206,13 +213,22 @@ impl FolderPicker {
 
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(self.current.to_string_lossy())
-                            .color(palette.weak_text)
-                            .small(),
-                    );
+                    let shown = if self.current.as_os_str().is_empty() {
+                        "This computer".to_owned()
+                    } else {
+                        self.current.to_string_lossy().into_owned()
+                    };
+                    ui.label(egui::RichText::new(shown).color(palette.weak_text).small());
+                    // Only a folder that could be listed can be chosen.
+                    let can_choose = matches!(self.listing, Listing::Ready(_))
+                        && !self.current.as_os_str().is_empty();
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if widgets::accent_button(ui, "Use this folder").clicked() {
+                        let chosen = ui
+                            .add_enabled_ui(can_choose, |ui| {
+                                widgets::accent_button(ui, "Use this folder").clicked()
+                            })
+                            .inner;
+                        if chosen {
                             outcome = PickerOutcome::Chosen(self.current.clone());
                         }
                         if ui.button("Cancel").clicked() {
@@ -255,16 +271,73 @@ fn folder_row(ui: &mut Ui, name: &str) -> egui::Response {
     response
 }
 
+/// Where "parent folder" leads: the parent, or on Windows "This computer" (the drives) from
+/// the root of a drive or a network share.
+fn up_target(current: &Path) -> Option<PathBuf> {
+    match current.parent() {
+        Some(parent) => Some(parent.to_path_buf()),
+        None if cfg!(windows) && !current.as_os_str().is_empty() => Some(PathBuf::new()),
+        None => None,
+    }
+}
+
+/// The drives of the computer, as `("D:", "D:\\")`. Windows only; empty elsewhere.
+#[cfg(windows)]
+pub fn drives() -> Vec<(String, PathBuf)> {
+    // SAFETY: `GetLogicalDrives` takes no argument and only returns a bit mask of the drive
+    // letters in use; it touches no memory of ours and does not access the drives, so an empty
+    // card reader cannot make it wait or show a dialog.
+    let mask = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
+    drives_from_mask(mask)
+}
+
+/// The drives of the computer (Windows only).
+#[cfg(not(windows))]
+pub fn drives() -> Vec<(String, PathBuf)> {
+    Vec::new()
+}
+
+/// Drive names and roots from a `GetLogicalDrives` bit mask (bit 0 is A:).
+pub fn drives_from_mask(mask: u32) -> Vec<(String, PathBuf)> {
+    ('A'..='Z')
+        .zip(0..26u32)
+        .filter(|(_, bit)| mask & (1 << bit) != 0)
+        .map(|(letter, _)| (format!("{letter}:"), PathBuf::from(format!("{letter}:\\"))))
+        .collect()
+}
+
+/// Whether a folder is hidden: a name starting with a dot, or on Windows the hidden or system
+/// attribute.
+fn is_hidden(entry: &std::fs::DirEntry) -> bool {
+    entry.file_name().to_string_lossy().starts_with('.') || has_hidden_attribute(entry)
+}
+
+#[cfg(windows)]
+fn has_hidden_attribute(entry: &std::fs::DirEntry) -> bool {
+    use std::os::windows::fs::MetadataExt as _;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM};
+    entry.metadata().is_ok_and(|metadata| {
+        metadata.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0
+    })
+}
+
+#[cfg(not(windows))]
+fn has_hidden_attribute(_entry: &std::fs::DirEntry) -> bool {
+    false
+}
+
 /// The visible sub-folders of `folder`, sorted by name without case.
 pub fn list_folders(folder: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     let entries = std::fs::read_dir(folder)
         .map_err(|error| format!("This folder cannot be opened: {error}"))?;
     let mut folders: Vec<(String, PathBuf)> = entries
         .filter_map(Result::ok)
-        .filter(|entry| entry.path().is_dir())
-        .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            (!name.starts_with('.')).then(|| (name, entry.path()))
+        .filter(|entry| entry.path().is_dir() && !is_hidden(entry))
+        .map(|entry| {
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                entry.path(),
+            )
         })
         .take(MAX_ENTRIES)
         .collect();
@@ -290,5 +363,22 @@ mod tests {
             .collect();
         assert_eq!(names, ["Alpha", "beta", "gamma"]);
         assert!(list_folders(&dir.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn drives_come_from_the_bit_mask() {
+        let drives = drives_from_mask(0b1101);
+        let names: Vec<&str> = drives.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["A:", "C:", "D:"]);
+        assert_eq!(drives[2].1, PathBuf::from("D:\\"));
+        assert!(drives_from_mask(0).is_empty());
+        assert_eq!(drives_from_mask(u32::MAX).len(), 26);
+    }
+
+    #[test]
+    fn the_root_has_a_parent_only_on_windows() {
+        let root = if cfg!(windows) { "C:\\" } else { "/" };
+        assert_eq!(up_target(Path::new(root)).is_some(), cfg!(windows));
+        assert_eq!(up_target(Path::new("")), None);
     }
 }

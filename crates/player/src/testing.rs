@@ -18,6 +18,10 @@ pub struct FakeLog {
     pub position: Duration,
     /// The last volume set.
     pub volume: f32,
+    /// How many times the output was asked to look for a device again.
+    pub reconnects: usize,
+    /// Whether a device appears when the output looks again.
+    pub device_after_reconnect: bool,
 }
 
 /// An [`AudioOutput`] that records calls in a shared [`FakeLog`].
@@ -85,6 +89,16 @@ impl AudioOutput for FakeOutput {
 
     fn position(&self) -> Duration {
         self.log().position
+    }
+
+    fn reconnect(&mut self) {
+        let mut log = self.log();
+        log.reconnects += 1;
+        let appears = log.device_after_reconnect;
+        drop(log);
+        if appears {
+            self.available = true;
+        }
     }
 
     fn poll_event(&mut self) -> Option<OutputEvent> {

@@ -12,6 +12,7 @@ use rustmusic_core::library::{TAG_CACHE_CAPACITY, TagCache};
 use rustmusic_core::models::{Album, Artist, Track};
 
 use crate::audio::Repaint;
+use crate::cover_store::CoverStore;
 use crate::covers::CoverCache;
 use crate::folder_picker::{FolderPicker, PickerOutcome};
 use crate::loader::{LoadedLibrary, Loader, LoaderEvent};
@@ -203,10 +204,22 @@ impl PlayerApp {
         playback.set_shuffle(settings.shuffle);
         playback.set_repeat(settings.repeat);
 
+        // Covers found online are kept on disk; never in tests.
+        let cover_store = options
+            .paths
+            .cache_file
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .filter(|_| options.online_allowed)
+            .map(|folder| CoverStore::new(folder.join("covers")));
         let mut app = Self {
             ctx: ctx.clone(),
             paths: options.paths,
-            covers: CoverCache::new(settings.online && options.online_allowed, repaint),
+            covers: CoverCache::new(
+                settings.online && options.online_allowed,
+                repaint,
+                cover_store,
+            ),
             settings,
             online_allowed: options.online_allowed,
             picker_start: options.picker_start,

@@ -28,12 +28,17 @@ const READY: u8 = 1;
 const UNAVAILABLE: u8 = 2;
 
 enum Command {
-    Start { path: PathBuf, generation: u64 },
+    Start {
+        path: PathBuf,
+        generation: u64,
+    },
     Pause,
     Resume,
     Stop,
     Seek(Duration),
     Volume(f32),
+    /// Look for a device again (none was found before).
+    Reconnect,
     Shutdown,
 }
 
@@ -172,6 +177,10 @@ impl AudioOutput for RodioOutput {
         Duration::from_millis(self.shared.position_ms.load(Ordering::Relaxed))
     }
 
+    fn reconnect(&mut self) {
+        self.send(Command::Reconnect);
+    }
+
     fn poll_event(&mut self) -> Option<OutputEvent> {
         let current = self.shared.generation.load(Ordering::Relaxed);
         let mut events = self
@@ -197,19 +206,9 @@ impl Drop for RodioOutput {
 }
 
 fn audio_thread(commands: &Receiver<Command>, shared: &Arc<Shared>, repaint: &Repaint) {
-    let mut device = match rodio::DeviceSinkBuilder::open_default_sink() {
-        Ok(device) => device,
-        Err(error) => {
-            log::warn!("no audio device: {error}");
-            shared.device.store(UNAVAILABLE, Ordering::Relaxed);
-            repaint();
-            return;
-        }
-    };
-    device.log_on_drop(false);
-    shared.device.store(READY, Ordering::Relaxed);
-    repaint();
-
+    // The thread stays even without a device, and looks again when asked to (headphones
+    // plugged in later) or when something is started.
+    let mut device = open_device(shared, repaint);
     let mut player: Option<rodio::Player> = None;
     let mut volume = 1.0;
     loop {
@@ -217,9 +216,15 @@ fn audio_thread(commands: &Receiver<Command>, shared: &Arc<Shared>, repaint: &Re
             Ok(Command::Start { path, generation }) => {
                 // Dropping the previous player stops it.
                 player = None;
+                if device.is_none() {
+                    device = open_device(shared, repaint);
+                }
+                let Some(sink) = &device else {
+                    continue;
+                };
                 match open_decoder(&path) {
                     Ok(decoder) => {
-                        let new_player = rodio::Player::connect_new(device.mixer());
+                        let new_player = rodio::Player::connect_new(sink.mixer());
                         new_player.set_volume(volume);
                         new_player.append(decoder);
                         let events = Arc::clone(shared);
@@ -260,6 +265,11 @@ fn audio_thread(commands: &Receiver<Command>, shared: &Arc<Shared>, repaint: &Re
                     player.set_volume(level);
                 }
             }
+            Ok(Command::Reconnect) => {
+                if device.is_none() {
+                    device = open_device(shared, repaint);
+                }
+            }
             Ok(Command::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
         }
@@ -269,6 +279,24 @@ fn audio_thread(commands: &Receiver<Command>, shared: &Arc<Shared>, repaint: &Re
         }
     }
     // Leaving drops the player and the device, which stops the sound.
+}
+
+/// Opens the default sound device, and says in `shared` whether there is one.
+fn open_device(shared: &Shared, repaint: &Repaint) -> Option<rodio::MixerDeviceSink> {
+    let opened = match rodio::DeviceSinkBuilder::open_default_sink() {
+        Ok(mut device) => {
+            device.log_on_drop(false);
+            shared.device.store(READY, Ordering::Relaxed);
+            Some(device)
+        }
+        Err(error) => {
+            log::warn!("no audio device: {error}");
+            shared.device.store(UNAVAILABLE, Ordering::Relaxed);
+            None
+        }
+    };
+    repaint();
+    opened
 }
 
 #[cfg(test)]

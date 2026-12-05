@@ -18,6 +18,7 @@
 pub mod app;
 pub mod audio;
 pub mod bar;
+pub mod cover_store;
 pub mod covers;
 pub mod fixture;
 pub mod folder_picker;

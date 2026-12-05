@@ -261,10 +261,13 @@ impl PlayerApp {
                     (Icon::Artists, "Artists", Page::Artists, counts.map(|c| c.1)),
                     (Icon::Tracks, "Tracks", Page::Tracks, counts.map(|c| c.2)),
                 ];
+                // While search results are shown, no page is highlighted.
+                let searching = !self.search.trim().is_empty() && self.page.is_list();
                 for (icon, label, page, number) in items {
-                    let selected = self.page == page
-                        || (page == Page::Albums && matches!(self.page, Page::Album(_)))
-                        || (page == Page::Artists && matches!(self.page, Page::Artist(_)));
+                    let selected = !searching
+                        && (self.page == page
+                            || (page == Page::Albums && matches!(self.page, Page::Album(_)))
+                            || (page == Page::Artists && matches!(self.page, Page::Artist(_))));
                     let detail = number.map(group_thousands);
                     if nav_item(ui, icon, label, detail.as_deref(), selected).clicked() {
                         open = Some(page);

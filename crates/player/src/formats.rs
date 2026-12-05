@@ -80,44 +80,79 @@ pub fn group_thousands(n: usize) -> String {
     grouped
 }
 
-fn is_right_to_left(c: char) -> bool {
-    matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF)
+/// Whether `c` belongs to a right-to-left letter sequence (letters and the marks on them).
+fn is_rtl_letter(c: char) -> bool {
+    use unicode_bidi::BidiClass;
+    matches!(
+        unicode_bidi::bidi_class(c),
+        BidiClass::R | BidiClass::AL | BidiClass::NSM
+    )
 }
 
-/// The text in the order its characters are drawn from left to right. The interface library
-/// draws text in logical order only, so a name written wholly in a right-to-left script
-/// (Hebrew, Arabic) would read backwards; such a name is turned around, keeping runs of digits
-/// as they are. Text that contains any left-to-right letter is left alone.
+/// The mirrored form of a bracket in right-to-left text.
+fn mirrored(c: char) -> char {
+    match c {
+        '(' => ')',
+        ')' => '(',
+        '[' => ']',
+        ']' => '[',
+        '{' => '}',
+        '}' => '{',
+        '<' => '>',
+        '>' => '<',
+        '«' => '»',
+        '»' => '«',
+        '‹' => '›',
+        '›' => '‹',
+        other => other,
+    }
+}
+
+/// The text rearranged so that egui draws it in reading order.
+///
+/// egui cuts a line into runs of one font, shapes each run (a Hebrew or Arabic run is shaped
+/// right to left, with Arabic joining) and places the runs from left to right in logical
+/// order. What it lacks is the order of the pieces inside a right-to-left stretch. So the text
+/// is split into directional runs with the Unicode bidirectional algorithm (`unicode-bidi`),
+/// the runs are put in visual order, and inside each right-to-left run the pieces (letter
+/// sequences, spaces, punctuation) are put in reverse order. A letter sequence itself stays in
+/// logical order (the shaper turns it around), punctuation is turned around and brackets are
+/// mirrored, and numbers, which the algorithm keeps in left-to-right runs, are left alone.
+/// Text without any right-to-left character is returned as it is.
 pub fn visual_order(text: &str) -> Cow<'_, str> {
-    let has_rtl = text.chars().any(is_right_to_left);
-    let has_ltr = text
-        .chars()
-        .any(|c| c.is_alphabetic() && !is_right_to_left(c));
-    if !has_rtl || has_ltr {
+    let info = unicode_bidi::ParagraphBidiInfo::new(text, None);
+    if !info.has_rtl() {
         return Cow::Borrowed(text);
     }
-    // Split into runs of digits and runs of anything else; reverse the order of the runs and
-    // the characters inside the non-digit runs.
-    let mut runs: Vec<(bool, String)> = Vec::new();
-    for c in text.chars() {
-        let digit = c.is_ascii_digit();
-        match runs.last_mut() {
-            Some((is_digit, run)) if *is_digit == digit => run.push(c),
-            _ => runs.push((digit, c.to_string())),
+    let (levels, runs) = info.visual_runs(0..text.len());
+    let mut out = String::with_capacity(text.len());
+    for run in runs {
+        let Some(piece) = text.get(run.clone()) else {
+            continue;
+        };
+        let rtl = levels.get(run.start).is_some_and(|level| level.is_rtl());
+        if !rtl {
+            out.push_str(piece);
+            continue;
+        }
+        // Split into letter sequences and other characters, then reverse their order.
+        let mut segments: Vec<(bool, String)> = Vec::new();
+        for c in piece.chars() {
+            let letter = is_rtl_letter(c);
+            match segments.last_mut() {
+                Some((is_letter, segment)) if *is_letter == letter => segment.push(c),
+                _ => segments.push((letter, c.to_string())),
+            }
+        }
+        for (letter, segment) in segments.into_iter().rev() {
+            if letter {
+                out.push_str(&segment);
+            } else {
+                out.extend(segment.chars().rev().map(mirrored));
+            }
         }
     }
-    Cow::Owned(
-        runs.into_iter()
-            .rev()
-            .map(|(digit, run)| {
-                if digit {
-                    run
-                } else {
-                    run.chars().rev().collect()
-                }
-            })
-            .collect(),
-    )
+    Cow::Owned(out)
 }
 
 #[cfg(test)]
@@ -125,17 +160,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn right_to_left_names_are_drawn_in_visual_order() {
-        assert_eq!(visual_order("שירים מהים"), "םיהמ םיריש");
-        assert_eq!(visual_order("שיר 2012"), "2012 ריש");
-        assert_eq!(visual_order("Abba"), "Abba");
-        assert_eq!(
-            visual_order("Sea Glass גלים"),
-            "Sea Glass גלים",
-            "mixed text is left alone"
-        );
+    fn right_to_left_pieces_are_put_in_visual_order() {
+        // Words change places, the letters of each word stay in logical order.
+        assert_eq!(visual_order("שירים מהים"), "מהים שירים");
+        assert_eq!(visual_order("سمير نجم"), "نجم سمير");
+        // Numbers stay left to right and go to the left.
+        assert_eq!(visual_order("שיר 2012"), "2012 שיר");
+        // Brackets are mirrored.
+        assert_eq!(visual_order("(שיר) חדש"), "חדש (שיר)");
+        // Left-to-right text with a Hebrew word keeps its order.
+        assert_eq!(visual_order("Sea Glass גלים"), "Sea Glass גלים");
+        assert!(matches!(visual_order("Abba"), Cow::Borrowed("Abba")));
         assert_eq!(visual_order(""), "");
-        assert!(matches!(visual_order("Abba"), Cow::Borrowed(_)));
     }
 
     #[test]
