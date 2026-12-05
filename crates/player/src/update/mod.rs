@@ -514,7 +514,11 @@ pub fn check_and_install(config: &Config, progress: &dyn Fn(Progress)) -> Outcom
         return failed(error);
     }
     match install::swap(target.item(), &new_item) {
-        Ok(()) => {}
+        Ok(()) => {
+            // Windows keeps what it read from the old program (its icon); the new one is there.
+            #[cfg(windows)]
+            crate::windows_shell::notify_changed(target.item());
+        }
         Err(SwapError::NotWritable) => return available(CannotInstall::NotWritable),
         Err(SwapError::Failed(error)) => return failed(error),
     }
@@ -572,6 +576,13 @@ pub fn clean_leftovers_in_background() {
             let Location::Found(target) = locate(&program, cfg!(target_os = "macos")) else {
                 return;
             };
+            // An update replaced the program when its leftover is there: on Windows the shell is
+            // told to read the new program again (its icon), and a stale cached name is dropped.
+            let updated = old_path(target.item()).exists();
+            #[cfg(windows)]
+            crate::windows_shell::refresh_after_update(&program, updated);
+            #[cfg(not(windows))]
+            let _ = updated;
             for _ in 0..10 {
                 clean_leftovers(target.item(), SystemTime::now());
                 if !old_path(target.item()).exists() {

@@ -40,6 +40,8 @@ pub mod update;
 pub mod views;
 pub mod watcher;
 pub mod widgets;
+#[cfg(windows)]
+pub mod windows_shell;
 
 use std::process::ExitCode;
 use std::sync::Arc;

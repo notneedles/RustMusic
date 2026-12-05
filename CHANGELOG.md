@@ -29,6 +29,18 @@ routes and its answers are unchanged.
 - `rustmusic --self-test` prints a line saying that Discord Rich Presence is built in (the
   self-test never connects to Discord).
 
+### Fixed
+
+- On Windows, after an update the taskbar could keep showing the player's old picture and,
+  for a running window, its old name ("RustMusic music player"): Windows remembers both per
+  program file, and an update replaces the file in place. The player now tells Windows that
+  its program changed, right after an update and at its first start afterwards, and drops the
+  old name Windows remembered for it, so both are read again. A pinned player keeps the name
+  its pin got when it was made, and Windows named new pins with the old name it remembered,
+  so pinning again did not help before. To get "RustMusic" on a pinned player: start 5.4.0,
+  close it, start it again (Windows then remembers the new name), then unpin it and pin it
+  again.
+
 The settings file of 5.3.2 is read as it is; Discord Rich Presence is on when it has no
 setting for it.
 

@@ -485,6 +485,13 @@ The old program is renamed to `rustmusic.before-update` (`rustmusic.exe.before-u
 Windows, `<name>.app.before-update` on macOS) next to it, and removed at the next start. If
 anything fails, the running player stays as it was.
 
+On Windows, the player then tells Windows that its program changed, so that the taskbar and
+Explorer show its new picture and name. A player pinned to the taskbar keeps the name its pin
+got when it was pinned, and Windows names a new pin with the name it remembered for the
+program, so a pin made after an older version keeps "RustMusic music player". To fix it once:
+start RustMusic 5.4.0 (or later), close it, start it again, then unpin it from the taskbar and
+pin it again.
+
 These checks catch a damaged, incomplete or swapped download and a file that differs from what
 the release lists. They cannot tell whether the release itself was published by the right
 person: the update trusts the RustMusic repository on GitHub exactly as a manual download from
