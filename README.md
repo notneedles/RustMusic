@@ -1016,8 +1016,9 @@ GitHub Actions:
 - `.github/workflows/release.yml` builds the release archives:
   - Linux: the tests, the player built against glibc on Ubuntu 22.04 (the log shows the
     glibc version and the libraries it links), `rustmusic-server` built statically for musl
-    (checked), the server's smoke test and the player's self-test under Xvfb (without a D-Bus
-    session bus, which checks that the player starts without one).
+    (checked), the server's smoke test and the player's self-test under Xvfb (pointed at a D-Bus
+    session bus that does not exist, which checks that the player starts and works without
+    one).
   - Windows: the tests, both programs built with the C runtime linked in (checked: neither
     refers to `VCRUNTIME140.dll`), a check of the icon and version information of both, the
     smoke test and the self-test.

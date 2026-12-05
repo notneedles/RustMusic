@@ -204,10 +204,13 @@ jobs:
           fi
       - name: Smoke test the server
         run: .github/scripts/smoke-test-server.sh "$SERVER" "$VERSION"
-      - name: Self-test of the player under Xvfb
+      - name: Self-test of the player under Xvfb, without a D-Bus session bus
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
           RUST_LOG: info
+          # A bus that does not exist: the player must start and work without media controls
+          # (CI runs the self-test with a session bus).
+          DBUS_SESSION_BUS_ADDRESS: unix:path=/nonexistent/rustmusic-no-bus
         run: |
           set +e
           timeout 300 xvfb-run -a -s "-screen 0 1280x800x24" "$PLAYER" --self-test
