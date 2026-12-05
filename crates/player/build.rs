@@ -19,7 +19,7 @@ fn embed_windows_resources() {
     resource
         .set_icon(ICON)
         .set("ProductName", "RustMusic")
-        .set("FileDescription", "RustMusic music player")
+        .set("FileDescription", "RustMusic")
         .set("InternalName", "rustmusic")
         .set("OriginalFilename", "rustmusic.exe");
     if let Err(error) = resource.compile() {

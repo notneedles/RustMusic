@@ -358,6 +358,23 @@ jobs:
             fi
           done
           echo "icon and version resources found in both programs"
+      - name: Check the names Windows shows for the programs
+        # The taskbar and Task Manager show the FileDescription: the player is "RustMusic".
+        shell: pwsh
+        run: |
+          $player = Get-Item "target/$env:TARGET/release/rustmusic.exe"
+          $server = Get-Item "target/$env:TARGET/release/rustmusic-server.exe"
+          foreach ($exe in @($player, $server)) {
+            "{0}: FileDescription '{1}', ProductName '{2}'" -f $exe.Name, $exe.VersionInfo.FileDescription, $exe.VersionInfo.ProductName
+          }
+          if ($player.VersionInfo.FileDescription -cne 'RustMusic') {
+            Write-Output "::error::the player's FileDescription is '$($player.VersionInfo.FileDescription)', not 'RustMusic'"
+            exit 1
+          }
+          if ($player.VersionInfo.ProductName -cne 'RustMusic') {
+            Write-Output "::error::the player's ProductName is '$($player.VersionInfo.ProductName)', not 'RustMusic'"
+            exit 1
+          }
       - name: Smoke test the server
         run: .github/scripts/smoke-test-server.sh "$SERVER" "$VERSION"
       - name: Self-test of the player
