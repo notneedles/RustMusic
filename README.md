@@ -6,7 +6,8 @@ RustMusic is a desktop music player for the music files on your computer. You ch
 folder, and it shows what you added last, your albums, artists and tracks, and plays them. It
 needs no account and no key, and it works offline. When the computer is online, it looks for
 a new version on GitHub a few seconds after it starts and installs it for the next start (see
-[Updates](#updates); it can be switched off).
+[Updates](#updates); it can be switched off). While a track plays, your Discord profile can
+show it, with its cover and the time played (see [Discord](#discord); on by default).
 
 For people who want an HTTP interface instead, the download also contains
 `rustmusic-server`, a small local server that serves the same music folder as JSON, images and
@@ -35,6 +36,7 @@ archives.
 - [Audio formats](#audio-formats)
 - [Covers and online extras](#covers-and-online-extras)
 - [Updates](#updates)
+- [Discord](#discord)
 - [Where the player keeps its files](#where-the-player-keeps-its-files)
 - [Known limits](#known-limits)
 - [The server: rustmusic-server](#the-server-rustmusic-server)
@@ -361,6 +363,8 @@ Where it does not work:
   are (up to date, looking, downloading, installed, or why a new version could not be
   installed), **Check now**, and **Restart now** once a new version is installed (see
   [Updates](#updates)).
+- **Discord**: the switch "Show what I'm listening to on Discord" (on by default) and a line
+  saying whether RustMusic is connected to Discord (see [Discord](#discord)).
 - **Appearance**: a dark theme (the default) and a light theme.
 - **About**: the version and the credits.
 
@@ -375,7 +379,7 @@ Where it does not work:
 ![The home page on a 1920 × 1080 screen: five large album covers across with the start of the next one, the newest tracks in four columns, and the artists](docs/screenshots/home-1920.png)
 
 The player remembers the folder, the online switch, the automatic scan switch, the automatic
-update switch, the theme, the volume, mute, shuffle and repeat (in `settings.json`), the size and position of the window and
+update switch, the Discord switch, the theme, the volume, mute, shuffle and repeat (in `settings.json`), the size and position of the window and
 whether it was maximised (in `window.ron`), and the queue with the current track and the
 position in it (in `queue.json`); see
 [Where the player keeps its files](#where-the-player-keeps-its-files).
@@ -454,7 +458,7 @@ this: install 5.3.0 by hand once more, as described in [Download and run](#downl
 asks GitHub once for the latest release of RustMusic. If that release is newer than the
 running player, the player downloads the archive for your system, checks it, and puts the new
 program in place of the old one. Nothing restarts by itself: a small notice says
-"RustMusic 5.4.0 is installed." with **Restart now** and **Later**, and Settings says the same.
+"RustMusic 5.5.0 is installed." with **Restart now** and **Later**, and Settings says the same.
 **Restart now** closes the window as usual (the queue and the settings are saved) and starts
 the new version. **Later** hides the notice; the new version starts the next time you open
 RustMusic. Without a connection, or when GitHub does not answer, nothing pops up: Settings
@@ -470,7 +474,7 @@ repository's number on GitHub, not by its name, so a renamed or moved repository
 and another repository that later takes the old name is never used.
 
 **How the download is checked.** A release counts only when it is published (not a draft or a
-pre-release) and its tag is a plain version number such as `5.4.0`. The archive must be the one
+pre-release) and its tag is a plain version number such as `5.5.0`. The archive must be the one
 made for your system (`rustmusic-<version>-<system>.zip` or `.tar.gz`), at most 200 MB, and
 exactly the size GitHub lists. Its SHA-256 checksum must be the one written for it in the
 release's own `SHA256SUMS.txt`, and the one GitHub shows for the file when it shows one. Only
@@ -497,14 +501,14 @@ server error), and 1 when a new version was found but could not be installed. (O
 player is a window program, so its output only shows when redirected, for example
 `rustmusic.exe --update > update.txt`.)
 
-**When it cannot install by itself**, a small notice says "RustMusic 5.4.0 is available." with
+**When it cannot install by itself**, a small notice says "RustMusic 5.5.0 is available." with
 **Open the releases page**, which opens the
 [releases page](https://github.com/notneedles/RustMusic/releases/latest) in your browser, and
 **Later**, which hides it until the next start. Settings says why, with the same button. This
 happens in these cases, and also when downloading or checking the new version failed:
 
 - The player's folder cannot be written by your user, for example when it was put in a system
-  folder by an administrator: "5.4.0 is available, but RustMusic cannot write to its folder."
+  folder by an administrator: "5.5.0 is available, but RustMusic cannot write to its folder."
   The player never asks for administrator rights.
 - On macOS, RustMusic was opened straight from the Downloads folder without being moved (macOS
   then runs it from a temporary read-only copy): move `RustMusic.app` to the Applications
@@ -517,6 +521,42 @@ are left as they are (download the new archive to update them). A player install
 package manager, or started from a folder that belongs to another user, may need to be updated
 the same way it was installed.
 
+## Discord
+
+While a track plays, RustMusic can show it on your Discord profile, as music players do:
+"Listening to RustMusic", with the album's cover, the title, the artist, and a bar with the
+time played and the length of the track. The text "RustMusic" shows when someone points at
+the cover. When you pause or stop, it disappears; a new track, a seek or playing again
+updates it within a few seconds.
+
+**Who sees it.** The people who can see your activity on Discord, under Discord's own
+settings (in Discord: **User Settings**, **Activity Privacy**, "Share your detected activities
+with others"). If that switch is off in Discord, nobody sees it.
+
+**What it needs.** The Discord desktop program running on the same computer, signed in.
+RustMusic talks only to that program, on the computer itself (a named pipe on Windows, a local
+socket on macOS and Linux, including Discord installed as a Flatpak or a Snap). The Discord
+website and the phone app cannot receive it. When Discord is not running, RustMusic looks for
+it again every half minute, without a word. It never uses an account, a token or a key: the
+Application ID written in RustMusic's code (`1578867972728946688`, the application named
+"RustMusic" on Discord) is a public identifier that only tells Discord which name to show.
+
+**The cover.** Discord shows pictures from the web, not from your computer. When "Find missing
+album covers online" is on (see [Covers and online extras](#covers-and-online-extras)),
+RustMusic asks MusicBrainz for the album, as it does for missing covers, and gives Discord the
+address of the album's front cover in the Cover Art Archive when there is one; the answer is
+remembered for each album (an album without a cover there is asked about again after 30
+days). Otherwise, or until the answer is known, the RustMusic logo is shown. Albums the Cover
+Art Archive does not have show the logo too.
+
+**What leaves the computer.** The title, the artist and the cover's address go only to the
+Discord program on your computer, which shows them on your profile. Nothing else is sent for
+this: with online covers on, only the album's artist and name go to MusicBrainz, as before.
+
+**Switching it off.** Open **Settings** and switch off "Show what I'm listening to on
+Discord" (it is on by default). What Discord shows is cleared at once, and RustMusic stops
+talking to Discord.
+
 ## Where the player keeps its files
 
 | | Windows | macOS | Linux |
@@ -527,6 +567,7 @@ the same way it was installed.
 | Library cache | `%LOCALAPPDATA%\RustMusic\cache\library-cache.json` | `~/Library/Caches/RustMusic/library-cache.json` | `~/.cache/rustmusic/library-cache.json` |
 | Covers found online | `%LOCALAPPDATA%\RustMusic\cache\covers\` | `~/Library/Caches/RustMusic/covers/` | `~/.cache/rustmusic/covers/` |
 | Cover for the system's media panel | `%LOCALAPPDATA%\RustMusic\cache\now-playing\` | `~/Library/Caches/RustMusic/now-playing/` | `~/.cache/rustmusic/now-playing/` |
+| Covers' web addresses for Discord | `%LOCALAPPDATA%\RustMusic\cache\discord-covers.json` | `~/Library/Caches/RustMusic/discord-covers.json` | `~/.cache/rustmusic/discord-covers.json` |
 
 On Linux, `$XDG_CONFIG_HOME` and `$XDG_CACHE_HOME` replace `~/.config` and `~/.cache` when
 they are set.
@@ -604,7 +645,7 @@ run the server must start `rustmusic-server` now (see [CHANGELOG.md](CHANGELOG.m
    .\rustmusic-server.exe      # Windows
    ```
 
-   It logs `RustMusic 5.3.2 listening on http://127.0.0.1:8080` and runs until you stop it
+   It logs `RustMusic 5.4.0 listening on http://127.0.0.1:8080` and runs until you stop it
    (Ctrl+C). That is all: no setting is required.
 3. Ask for the tracks of a music folder:
 
@@ -650,7 +691,7 @@ All routes answer `GET` requests. Lists and errors are JSON with `snake_case` fi
 | Route      | Parameters                                   | Answer |
 | ---------- | -------------------------------------------- | ------ |
 | `/`        | none                                         | Welcome message and version. |
-| `/health`  | none                                         | `{"status": "ok", "version": "5.3.2", "online": true}` |
+| `/health`  | none                                         | `{"status": "ok", "version": "5.4.0", "online": true}` |
 | `/favicon.ico` | none                                     | The RustMusic icon (`image/x-icon`). |
 | `/tracks`  | `path`: folder                               | The tracks of the folder and the files that could not be read. |
 | `/albums`  | `path`: folder                               | The albums of the folder and the files that could not be read. |
@@ -671,10 +712,10 @@ curl http://127.0.0.1:8080/
 ```
 
 ```json
-{ "message": "Welcome to RustMusic 5.3.2", "version": "5.3.2" }
+{ "message": "Welcome to RustMusic 5.4.0", "version": "5.4.0" }
 ```
 
-`/health` answers `{"status": "ok", "version": "5.3.2", "online": true}`, where `online` says
+`/health` answers `{"status": "ok", "version": "5.4.0", "online": true}`, where `online` says
 whether the online extras are turned on. It never contacts anything.
 
 `/favicon.ico` answers the RustMusic icon, so a browser tab pointed at the server shows it. It
@@ -965,7 +1006,7 @@ Two things can use the internet, and only when they are asked for: step 3 of `/c
 - **To whom.** Search requests go to the MusicBrainz web service (`musicbrainz.org`); cover
   images come from the Cover Art Archive (`coverartarchive.org`, which redirects to the
   Internet Archive where the images are stored). Neither needs a key or an account. Every
-  request carries the User-Agent `RustMusic/5.3.2 ( https://github.com/notneedles/RustMusic )`,
+  request carries the User-Agent `RustMusic/5.4.0 ( https://github.com/notneedles/RustMusic )`,
   as MusicBrainz asks.
 - **One request per second.** MusicBrainz asks every application to send at most one request
   per second, and blocks addresses that send more. The server sends at most one MusicBrainz
@@ -1091,6 +1132,11 @@ The tests need no internet access and no real music file:
   cargo test --locked -p rustmusic --features update-test-hooks --test update
   ```
 
+- `crates/player/tests/discord.rs` runs the connection to Discord against a fake Discord (a
+  Unix socket in a temporary folder on macOS and Linux, a named pipe on Windows): the
+  handshake, the activity of a playing track, the update after a seek, the clear on pause, the
+  clear and close when switched off or when the program exits, and connecting again after
+  Discord restarts. No real Discord is needed or contacted.
 - `crates/player/tests/rtl.rs` checks the layout of Hebrew and Arabic names with real fonts.
   It only runs on Linux and needs the Noto fonts (`sudo apt install fonts-noto-core`); without
   them it fails rather than skipping.
@@ -1163,7 +1209,7 @@ GitHub Actions:
   The smoke test starts `rustmusic-server` with no configuration except
   `RUSTMUSIC_ONLINE=false` and a free port; it must answer `/health` with the right version,
   refuse a foreign `Host` and list an empty folder. Each archive's contents are listed in the
-  log and checked. Pushing a tag that is exactly the workspace version (for example `5.3.2`)
+  log and checked. Pushing a tag that is exactly the workspace version (for example `5.4.0`)
   also creates the GitHub release with the three archives, `SHA256SUMS.txt` and that version's
   section of `CHANGELOG.md` as notes, or adds the files to the release if it already exists.
   Starting the workflow by hand is a dry run that only keeps the archives as workflow

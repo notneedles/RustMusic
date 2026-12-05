@@ -6,6 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 uses version numbers of the form `MAJOR.MINOR.PATCH`. Versions before 3.0.0 were development
 versions without a changelog.
 
+## [5.4.0] - 2026-12-05
+
+Discord Rich Presence: while a track plays, your Discord profile shows it. The server, its
+routes and its answers are unchanged.
+
+### Added
+
+- **Discord Rich Presence**, on by default: while a track plays and the Discord desktop
+  program runs on the same computer, your Discord profile shows "Listening to RustMusic" with
+  the title, the artist, the album's cover and a bar with the time played and the length; the
+  text "RustMusic" shows when someone points at the cover. Pausing or stopping clears it; a new
+  track, a seek or playing again updates it. RustMusic talks only to the Discord program on
+  the computer (a named pipe on Windows, a local socket on macOS and Linux, including the
+  Flatpak and Snap of Discord), looks for it again every half minute when it is not running,
+  and never uses an account, a token or a key. Covers come from the Cover Art Archive when
+  "Find missing album covers online" is on and the album is found there (the answer is
+  remembered for each album); otherwise the RustMusic logo is shown.
+- **Discord** in Settings: the switch "Show what I'm listening to on Discord" and a line
+  saying whether RustMusic is connected to Discord. Switching it off clears what Discord shows
+  at once.
+- `rustmusic --self-test` prints a line saying that Discord Rich Presence is built in (the
+  self-test never connects to Discord).
+
+The settings file of 5.3.2 is read as it is; Discord Rich Presence is on when it has no
+setting for it.
+
 ## [5.3.2] - 2026-12-05
 
 Clickable things look clickable, album and artist pages scroll as one piece, scroll bars keep
@@ -490,6 +516,7 @@ albums and artists stay the ones of the 2.x versions, but several answers change
   (`RUSTMUSIC_HOST`) to serve other host names.
 - `GET /` returns a different welcome message and a `version` field.
 
+[5.4.0]: https://github.com/notneedles/RustMusic/releases/tag/5.4.0
 [5.3.2]: https://github.com/notneedles/RustMusic/releases/tag/5.3.2
 [5.3.1]: https://github.com/notneedles/RustMusic/releases/tag/5.3.1
 [5.3.0]: https://github.com/notneedles/RustMusic/releases/tag/5.3.0
