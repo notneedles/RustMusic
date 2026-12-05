@@ -376,6 +376,115 @@ fn screenshots() {
     settle(&mut harness, |app| app.page() == &Page::Settings);
     show_updates_section(&mut harness);
     save(&mut harness, "17-settings-update-installed-light");
+    drop(harness);
+
+    // A long album, whose page scrolls: unscrolled and scrolled, with a selected row and the
+    // pointer over the list (so the scroll bar shows), at 1280 × 800, at 1690 × 900 and in the
+    // light theme; the tracks table scrolled; the queue scrolled.
+    let long_music = work.path().join("Long");
+    fixture::write_library(&long_music, true).unwrap();
+    fixture::write_long_album(&long_music, true).unwrap();
+    for theme in [Theme::Dark, Theme::Light] {
+        let long_paths = AppPaths::in_folder(&work.path().join(format!("long-{theme:?}")));
+        write_settings(&long_paths, Some(&long_music), theme);
+        let (output, _log) = FakeOutput::with_log();
+        let mut harness = make_harness(&long_paths, theme, output, work.path().to_path_buf());
+        settle(&mut harness, |app| {
+            app.library().is_some() && !app.is_scanning()
+        });
+        click(&mut harness, "Albums");
+        harness
+            .get_by_role_and_label(Role::Button, fixture::LONG_ALBUM)
+            .scroll_to_me();
+        harness.run_ok();
+        click(&mut harness, fixture::LONG_ALBUM);
+        settle(&mut harness, |app| matches!(app.page(), Page::Album(_)));
+        harness
+            .get_by_role_and_label(Role::Button, "Second Coffee")
+            .click();
+        harness.run_ok();
+        if theme == Theme::Dark {
+            point_at(&mut harness, "Loading Dock");
+            save(&mut harness, "41-album-long");
+        }
+        let at = harness
+            .get_by_role_and_label(Role::Button, "Loading Dock")
+            .rect()
+            .center();
+        wheel(&mut harness, at, 150.0);
+        point_at(&mut harness, "Quiet Floor");
+        if theme == Theme::Dark {
+            save(&mut harness, "42-album-long-scrolled");
+            resize(&mut harness, egui::vec2(1690.0, 900.0));
+            point_at(&mut harness, "Quiet Floor");
+            save(&mut harness, "43-album-long-scrolled-1690");
+            resize(&mut harness, NORMAL);
+
+            // The tracks table, scrolled, with a selected row.
+            click(&mut harness, "Tracks");
+            settle(&mut harness, |app| app.page() == &Page::Tracks);
+            harness
+                .get_by_role_and_label(Role::Button, "Night Bus")
+                .scroll_to_me();
+            harness.run_ok();
+            harness
+                .get_by_role_and_label(Role::Button, "Night Bus")
+                .click();
+            harness.run_ok();
+            point_at(&mut harness, "Night Bus");
+            save(&mut harness, "45-tracks-scrolled");
+
+            // The queue of the long album, scrolled.
+            click(&mut harness, "Albums");
+            harness
+                .get_by_role_and_label(Role::Button, fixture::LONG_ALBUM)
+                .scroll_to_me();
+            harness.run_ok();
+            click(&mut harness, fixture::LONG_ALBUM);
+            settle(&mut harness, |app| matches!(app.page(), Page::Album(_)));
+            click(&mut harness, "Play album");
+            click(&mut harness, "Show the queue");
+            settle(&mut harness, |app| app.playback().current().is_some());
+            let at = harness
+                .get_by_role_and_label(Role::Button, "Up next: Vending Machine")
+                .rect()
+                .center();
+            wheel(&mut harness, at, 200.0);
+            harness.hover_at(at);
+            harness.run_ok();
+            save(&mut harness, "46-queue-scrolled");
+        } else {
+            save(&mut harness, "44-album-long-scrolled-light");
+        }
+    }
+}
+
+/// Puts the pointer on the row named `label` (which shows the page's scroll bar) and lets the
+/// interface settle, without moving it away as [`settle`] does.
+fn point_at(harness: &mut Harness<'_, PlayerApp>, label: &str) {
+    let at = harness
+        .get_by_role_and_label(Role::Button, label)
+        .rect()
+        .center();
+    harness.hover_at(at);
+    harness.run_ok();
+}
+
+/// Turns the mouse wheel by `points` (down) with the pointer at `at`.
+fn wheel(harness: &mut Harness<'_, PlayerApp>, at: egui::Pos2, points: f32) {
+    harness.hover_at(at);
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -points),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run_ok();
+    for _ in 0..30 {
+        harness.step();
+    }
+    harness.run_ok();
 }
 
 /// A result of the update check, as the background check would send it.

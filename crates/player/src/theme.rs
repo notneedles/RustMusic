@@ -249,12 +249,45 @@ pub fn apply(ctx: &egui::Context, theme: Theme) {
         style.spacing.interact_size.y = 30.0;
         style.spacing.window_margin = Margin::same(20);
         style.spacing.slider_rail_height = 3.0;
+        style.spacing.scroll = scroll_style();
         style.interaction.selectable_labels = false;
     });
     ctx.set_theme(match theme {
         Theme::Dark => egui::Theme::Dark,
         Theme::Light => egui::Theme::Light,
     });
+}
+
+/// How far the scroll bars sit from the edge of their area (the page area, or the queue
+/// panel), in points.
+pub const SCROLL_BAR_EDGE: f32 = 4.0;
+/// Width of a scroll bar under the pointer; at rest it is thinner ([`SCROLL_BAR_REST`]).
+pub const SCROLL_BAR_WIDTH: f32 = 6.0;
+/// Width of a scroll bar at rest.
+pub const SCROLL_BAR_REST: f32 = 2.0;
+
+/// The scroll bars: a thin rounded handle floating over the content (it takes no room), with
+/// no track behind it, near the edge of its area. It appears faintly while the pointer is over
+/// the scroll area or the content scrolls, grows and brightens a little under the pointer, and
+/// fades away otherwise. Its colour is the text colour at a low opacity, quieter than egui's.
+fn scroll_style() -> egui::style::ScrollStyle {
+    egui::style::ScrollStyle {
+        floating: true,
+        bar_width: SCROLL_BAR_WIDTH,
+        floating_width: SCROLL_BAR_REST,
+        floating_allocated_width: 0.0,
+        handle_min_length: 24.0,
+        bar_inner_margin: 0.0,
+        bar_outer_margin: SCROLL_BAR_EDGE,
+        foreground_color: true,
+        dormant_background_opacity: 0.0,
+        active_background_opacity: 0.0,
+        interact_background_opacity: 0.0,
+        dormant_handle_opacity: 0.0,
+        active_handle_opacity: 0.3,
+        interact_handle_opacity: 0.55,
+        ..egui::style::ScrollStyle::floating()
+    }
 }
 
 #[cfg(test)]

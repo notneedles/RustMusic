@@ -519,37 +519,48 @@ impl PlayerApp {
                         self.queue_drag = None;
                         return;
                     }
-                    ScrollArea::vertical()
-                        .id_salt("queue-list")
-                        .auto_shrink([false, false])
-                        .show_viewport(ui, |ui, viewport| {
-                            ui.set_height(QUEUE_ROW * upcoming.len() as f32);
-                            let origin = ui.max_rect().min;
-                            let width = ui.available_width();
-                            let first = (viewport.min.y / QUEUE_ROW).floor().max(0.0) as usize;
-                            let last = ((viewport.max.y / QUEUE_ROW).ceil().max(0.0) as usize)
-                                .min(upcoming.len());
-                            for offset in first.min(last)..last {
-                                let Some(track) = upcoming.get(offset) else {
-                                    continue;
-                                };
-                                let rect = Rect::from_min_size(
-                                    origin + vec2(0.0, offset as f32 * QUEUE_ROW),
-                                    vec2(width, QUEUE_ROW),
-                                );
-                                if let Some(row_action) = self.upcoming_row(ui, rect, offset, track)
-                                {
-                                    action = Some((offset, row_action));
+                    // The list reaches the right edge of the panel (its margin becomes padding
+                    // inside it), so its scroll bar is at the panel's edge, clear of the rows.
+                    let right = (panel.right() - ui.available_rect_before_wrap().right())
+                        .round() as i8;
+                    let reach = egui::Margin {
+                        right,
+                        ..egui::Margin::ZERO
+                    };
+                    widgets::edge_scroll(ui, reach, reach, |ui, margin| {
+                        ScrollArea::vertical()
+                            .id_salt("queue-list")
+                            .auto_shrink([false, false])
+                            .content_margin(margin)
+                            .show_viewport(ui, |ui, viewport| {
+                                ui.set_height(QUEUE_ROW * upcoming.len() as f32);
+                                let origin = ui.max_rect().min;
+                                let width = ui.available_width();
+                                let first = (viewport.min.y / QUEUE_ROW).floor().max(0.0) as usize;
+                                let last = ((viewport.max.y / QUEUE_ROW).ceil().max(0.0) as usize)
+                                    .min(upcoming.len());
+                                for offset in first.min(last)..last {
+                                    let Some(track) = upcoming.get(offset) else {
+                                        continue;
+                                    };
+                                    let rect = Rect::from_min_size(
+                                        origin + vec2(0.0, offset as f32 * QUEUE_ROW),
+                                        vec2(width, QUEUE_ROW),
+                                    );
+                                    if let Some(row_action) = self.upcoming_row(ui, rect, offset, track)
+                                    {
+                                        action = Some((offset, row_action));
+                                    }
                                 }
-                            }
-                            if let Some((from, to)) = self.drag_upcoming(ui, origin, upcoming.len())
-                            {
-                                action = Some((from, RowAction::MoveTo(to)));
-                            }
-                            if let Some((from, to)) = self.queue_drag {
-                                paint_drop_line(ui, origin, width, from, to);
-                            }
-                        });
+                                if let Some((from, to)) = self.drag_upcoming(ui, origin, upcoming.len())
+                                {
+                                    action = Some((from, RowAction::MoveTo(to)));
+                                }
+                                if let Some((from, to)) = self.queue_drag {
+                                    paint_drop_line(ui, origin, width, from, to);
+                                }
+                        })
+                    });
                 });
             });
         if clear {

@@ -1587,3 +1587,108 @@ fn the_cursor_is_a_hand_over_what_acts_on_one_click() {
         "search field"
     );
 }
+
+/// A harness on the fixture library with the long album added (its page scrolls).
+fn loaded_long() -> (Fixture, Harness<'static, PlayerApp>, Arc<Mutex<FakeLog>>) {
+    let fixture = fixture();
+    fixture::write_long_album(&fixture.music, false).unwrap();
+    write_settings(&fixture.paths, Some(&fixture.music));
+    let (output, log) = FakeOutput::with_log();
+    let mut harness = make_harness(&fixture, output);
+    wait_for(&mut harness, "the library", |app| {
+        app.library().is_some() && !app.is_scanning()
+    });
+    (fixture, harness, log)
+}
+
+/// Checks that the page's scroll area spans the page area and that its bar is at the page's
+/// edge, at least 8 points clear of the row fills (here the row named `row`).
+fn assert_scroll_reaches_the_edge(harness: &Harness<'_, PlayerApp>, row: &str, case: &str) {
+    use rustmusic_player::theme::{SCROLL_BAR_EDGE, SCROLL_BAR_WIDTH};
+    let area = harness.state().page_area().unwrap();
+    let scroll = harness.state().page_scroll_rect().unwrap();
+    assert!(
+        same(scroll.left(), area.left()),
+        "{case}: {scroll:?} {area:?}"
+    );
+    assert!(
+        same(scroll.right(), area.right()),
+        "{case}: {scroll:?} {area:?}"
+    );
+    assert!(
+        same(scroll.bottom(), area.bottom()),
+        "{case}: {scroll:?} {area:?}"
+    );
+    // The bar (at its widest) is drawn at the scroll area's right edge, a few points in.
+    let bar_right = scroll.right() - SCROLL_BAR_EDGE;
+    let bar_left = bar_right - SCROLL_BAR_WIDTH;
+    assert!(
+        area.right() - bar_right <= 6.0,
+        "{case}: {bar_right} {area:?}"
+    );
+    let fill = button(harness, row).rect();
+    assert!(
+        bar_left - fill.right() >= 8.0,
+        "{case}: bar {bar_left}, row {fill:?}"
+    );
+}
+
+#[test]
+fn a_detail_page_scrolls_from_the_top_under_floating_buttons() {
+    let (_fixture, mut harness, _log) = loaded_long();
+    open_page(&mut harness, "Albums");
+    button(&harness, fixture::LONG_ALBUM).scroll_to_me();
+    harness.run_ok();
+    button(&harness, fixture::LONG_ALBUM).click();
+    harness.run_ok();
+    assert!(matches!(harness.state().page(), Page::Album(_)));
+    for (size, queue) in [
+        (egui::vec2(1280.0, 800.0), false),
+        (egui::vec2(900.0, 600.0), false),
+        (egui::vec2(1280.0, 800.0), true),
+    ] {
+        harness.set_size(size);
+        harness.state_mut().set_queue_visible(queue);
+        harness.run_ok();
+        let case = format!("{size:?}, queue {queue}");
+        let area = harness.state().page_area().unwrap();
+        let scroll = harness.state().page_scroll_rect().unwrap();
+        // From the very top of the page area.
+        assert!(
+            same(scroll.top(), area.top()),
+            "{case}: {scroll:?} {area:?}"
+        );
+        assert_scroll_reaches_the_edge(&harness, "Clocking In", &case);
+    }
+    harness.state_mut().set_queue_visible(false);
+    harness.set_size(egui::vec2(1280.0, 800.0));
+    harness.run_ok();
+
+    // Scrolling moves the content, not the floating back button.
+    let back = button(&harness, "Back").rect();
+    let first = button(&harness, "Clocking In").rect();
+    button(&harness, "Morning, Finally").scroll_to_me();
+    harness.run_ok();
+    let back_after = button(&harness, "Back").rect();
+    let first_after = button(&harness, "Clocking In").rect();
+    assert_eq!(back, back_after);
+    assert!(
+        first_after.top() < first.top() - 50.0,
+        "{first:?} {first_after:?}"
+    );
+    assert_eq!(cursor_over(&mut harness, Role::Button, "Back"), HAND);
+    button(&harness, "Back").click();
+    harness.run_ok();
+    assert_eq!(harness.state().page(), &Page::Albums);
+}
+
+#[test]
+fn the_scroll_bars_of_the_lists_sit_at_the_page_edge() {
+    let (_fixture, mut harness, _log) = loaded_long();
+    open_page(&mut harness, "Tracks");
+    for size in [egui::vec2(1280.0, 800.0), egui::vec2(900.0, 600.0)] {
+        harness.set_size(size);
+        harness.run_ok();
+        assert_scroll_reaches_the_edge(&harness, "Clocking In", &format!("tracks {size:?}"));
+    }
+}
