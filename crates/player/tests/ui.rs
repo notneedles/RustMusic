@@ -1386,3 +1386,29 @@ fn a_program_already_replaced_offers_a_restart() {
     harness.run_ok();
     assert!(harness.state().restart_requested());
 }
+
+/// Whether two lengths are the same to within half a pixel.
+fn same(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.5
+}
+
+#[test]
+fn the_sidebar_fills_the_left_side_of_the_window() {
+    let (_fixture, mut harness, _log) = loaded();
+    for size in [egui::vec2(1280.0, 800.0), egui::vec2(900.0, 600.0)] {
+        harness.set_size(size);
+        harness.run_ok();
+        let rect = harness.state().sidebar_rect().unwrap();
+        assert!(same(rect.left(), 0.0), "{size:?}: {rect:?}");
+        assert!(same(rect.top(), 0.0), "{size:?}: {rect:?}");
+        assert!(same(rect.bottom(), size.y), "{size:?}: {rect:?}");
+        // The page loses the same width as when the sidebar floated with a gap around it.
+        assert!(same(rect.width(), 244.0), "{size:?}: {rect:?}");
+        // Its content keeps its distance from the window's edges.
+        let logo = harness.get_by_label("RustMusic").rect();
+        assert!(
+            logo.left() >= 20.0 && logo.top() >= 24.0,
+            "{size:?}: {logo:?}"
+        );
+    }
+}

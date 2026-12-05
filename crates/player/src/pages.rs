@@ -18,7 +18,7 @@ use crate::covers::{Cover, CoverRequest};
 use crate::formats::{self, count, format_duration, format_total, group_thousands};
 use crate::layout;
 use crate::settings::Theme;
-use crate::theme::{CARD_RADIUS, PANEL_INSET, Palette, Weight, font};
+use crate::theme::{CARD_RADIUS, Palette, Weight, font};
 use crate::update::state::{UpdateNotice, UpdateStatus};
 use crate::update::{Outcome, RELEASES_PAGE};
 use crate::views::{TrackColumn, track_artist};
@@ -52,8 +52,15 @@ const MORE_WIDTH: f32 = 40.0;
 const SEARCH_ARTISTS: usize = 8;
 const SEARCH_ALBUMS: usize = 12;
 const SEARCH_TRACKS: usize = 100;
-/// Width of the sidebar panel (without the space around it).
-const SIDEBAR_WIDTH: f32 = 236.0;
+/// Width the sidebar takes from the window (the same as when it was a panel of 236 points
+/// floating 8 points from the edges).
+pub const SIDEBAR_WIDTH: f32 = 244.0;
+/// Space between the window's left and top edges and the sidebar's content (where the content
+/// was when the sidebar floated: 8 points of gap and 12 or 16 points of padding); the same at
+/// the bottom.
+const SIDEBAR_MARGIN: Vec2 = vec2(20.0, 24.0);
+/// Space between the sidebar's content and its page side.
+const SIDEBAR_MARGIN_RIGHT: f32 = 12.0;
 /// Height of an entry of the sidebar.
 const NAV_ROW_HEIGHT: f32 = 34.0;
 /// Space above the page title.
@@ -397,27 +404,27 @@ impl PlayerApp {
 
     // ----- Sidebar -----
 
-    /// The sidebar: a floating rounded panel inset from the edges of the window.
+    /// The sidebar: it fills the left side of the window, from the top edge to the bottom edge,
+    /// with a hairline where it meets the page.
     pub(crate) fn sidebar(&mut self, ui: &mut Ui) {
         let mut open: Option<Page> = None;
         let mut search = false;
         let mut show_skipped = false;
-        let inset = PANEL_INSET;
         egui::Panel::left("sidebar")
-            .exact_size(SIDEBAR_WIDTH + f32::from(inset))
+            .exact_size(SIDEBAR_WIDTH)
             .resizable(false)
             .show_separator_line(false)
-            .frame(Frame::new().inner_margin(Margin {
-                left: inset,
-                right: 0,
-                top: inset,
-                bottom: inset,
-            }))
+            .frame(Frame::new())
             .show(ui, |ui| {
                 let palette = widgets::palette(ui);
                 let panel = ui.max_rect();
-                widgets::paint_panel(ui.painter(), panel, &palette);
-                let inner = panel.shrink2(vec2(12.0, 16.0));
+                self.sidebar_rect = Some(panel);
+                // The hairline is the last pixel column of the panel, on its page side.
+                widgets::paint_side_panel(ui.painter(), panel, panel.right() - 0.5, &palette);
+                let inner = Rect::from_min_max(
+                    panel.min + vec2(SIDEBAR_MARGIN.x, SIDEBAR_MARGIN.y),
+                    panel.max - vec2(SIDEBAR_MARGIN_RIGHT, SIDEBAR_MARGIN.y),
+                );
                 ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.add_space(8.0);

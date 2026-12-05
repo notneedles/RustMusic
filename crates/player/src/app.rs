@@ -335,6 +335,8 @@ pub struct PlayerApp {
     pub(crate) save_schedule: SaveSchedule,
     /// The upcoming row being dragged in the queue panel, and where it would go.
     pub(crate) queue_drag: Option<(usize, usize)>,
+    /// Where the sidebar was drawn in the last frame, if it was.
+    pub(crate) sidebar_rect: Option<egui::Rect>,
     /// Looking for new versions and installing them.
     pub(crate) updates: Updates,
 }
@@ -415,6 +417,7 @@ impl PlayerApp {
             queue_restored: false,
             save_schedule: SaveSchedule::default(),
             queue_drag: None,
+            sidebar_rect: None,
             updates: Updates::new(options.updates_allowed, Instant::now()),
         };
         if let Some(warning) = warning {
@@ -563,6 +566,11 @@ impl PlayerApp {
     fn repaint(&self) -> Repaint {
         let ctx = self.ctx.clone();
         Arc::new(move || ctx.request_repaint())
+    }
+
+    /// Where the sidebar was drawn in the last frame (none on the welcome screen).
+    pub fn sidebar_rect(&self) -> Option<egui::Rect> {
+        self.sidebar_rect
     }
 
     /// Shows or hides the queue panel.
@@ -1136,6 +1144,7 @@ impl PlayerApp {
         let ctx = ui.ctx().clone();
         self.before_frame(&ctx);
 
+        self.sidebar_rect = None;
         if self.library.is_none() && self.loader.is_none() {
             self.welcome(ui);
         } else {
