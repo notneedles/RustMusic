@@ -6,6 +6,81 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 uses version numbers of the form `MAJOR.MINOR.PATCH`. Versions before 3.0.0 were development
 versions without a changelog.
 
+## [5.0.0] - 2026-12-05
+
+RustMusic is now a desktop music player. `rustmusic` opens a window that shows the albums,
+artists and tracks of a music folder and plays them. Like the server, it needs no key and no
+account and works offline. The HTTP server is still included, under the new name
+`rustmusic-server`.
+
+### Added
+
+- `rustmusic`, a desktop music player for Windows, Linux and macOS, written with egui:
+  - A welcome screen and a folder chooser drawn inside the window (on Windows it lists the
+    drives too). The chosen folder and its sub-folders are scanned in the background with a
+    progress bar, and the folder is remembered.
+  - Albums as a grid of covers, an album page (cover colour behind the header, tracks by disc
+    and number, Play and Shuffle), artists with their albums and tracks without an album, and
+    a table of all tracks that sorts by title, artist, album or duration.
+  - Search in the sidebar over tracks, albums and artists, with the server's rule (case is
+    ignored, any part of a title or name matches).
+  - Playback through the computer's default sound device: play, pause, previous, next,
+    seeking, volume and mute, shuffle, and repeat off, all or one. Playing a track queues the
+    rest of its list; the queue panel shows what plays next. Previous restarts the track
+    after three seconds of play.
+  - Keyboard shortcuts: Space plays or pauses, Enter plays the selected track, Ctrl+F (Cmd+F
+    on macOS) goes to the search field, Escape goes back.
+  - Light and dark themes, with the Inter typeface bundled (SIL Open Font License, see
+    `assets/fonts/Inter-LICENSE.txt`) and the system's fonts for other scripts.
+    Right-to-left names are put in the right reading order.
+  - Plays MP3, FLAC, WAV, AIFF, Ogg Vorbis, AAC and ALAC with pure-Rust decoders. Opus, Speex,
+    WavPack, Monkey's Audio and Musepack files are listed but cannot be played; they are
+    skipped with a short notice.
+  - Covers from the picture in the file or an image file in its folder and, when the setting
+    is on (the default), from the Cover Art Archive through MusicBrainz. Covers found online
+    are kept in the cache folder (up to 200 MB) so they are not asked for again; "no cover"
+    answers are remembered for 30 days.
+  - Settings (folder, online covers, theme, volume, mute, shuffle, repeat) in a small JSON
+    file, and a library cache file that shows the library at once on the next start while
+    the folder is checked again. Files that could not be read are counted and listed.
+  - `rustmusic --self-test` opens the window on a generated library, draws a few frames and
+    exits with status 0 when everything worked; `--version` and `--help`.
+  - On Windows, no console window and the RustMusic icon on the program file; on macOS, a
+    `RustMusic.app` bundle with its icon.
+- A test of the right-to-left layout with real Hebrew and Arabic fonts (Linux), interface
+  tests of the player, its self-test in CI under Xvfb, and a CI job that renders screenshots
+  of the main screens.
+
+### Changed
+
+- The HTTP server is now the program `rustmusic-server` (`rustmusic-server.exe` on Windows).
+  `rustmusic` is now the desktop player: **scripts, services and shortcuts that start
+  `rustmusic` to run the server must start `rustmusic-server` instead.** Its routes, answers
+  and settings are unchanged.
+- The error messages the server prints on standard error (invalid settings, an address it
+  cannot listen on, a server error) now begin with `rustmusic-server:` instead of
+  `rustmusic:`.
+- The repository is a Cargo workspace with one version and one `Cargo.lock`:
+  `crates/core` (the `rustmusic-core` library: scanning, tags, grouping, covers and the
+  online client), `crates/server` (`rustmusic-server`) and `crates/player` (`rustmusic`).
+  Build the server with `cargo build --release -p rustmusic-server`.
+- Each release archive holds both programs, with the README, the licence, the changelog,
+  `.env.example` and the licence of the Inter font. The Linux archive is now
+  `rustmusic-<version>-x86_64-unknown-linux-gnu.tar.gz` (it was `…-x86_64-unknown-linux-musl`):
+  the player is built against glibc on Ubuntu 22.04 and needs the usual desktop libraries,
+  while `rustmusic-server` in it is still a static musl program. The Windows programs link
+  the C runtime statically, so they need no Visual C++ redistributable.
+- The release workflow tests every system, runs the server's smoke test and the player's
+  self-test on each, checks the icon and version information of both Windows programs, lists
+  the contents of each archive, and can be run by hand for some systems only.
+- `LICENSE` names the holder as Needles, for 2023 to 2026.
+
+### Upgrading from 4.0.0
+
+- Replace `rustmusic` with `rustmusic-server` wherever the server is started. `.env` files
+  and environment variables keep working as they are.
+- The Linux archive has a new name (`…-linux-gnu` instead of `…-linux-musl`).
+
 ## [4.0.0] - 2026-12-05
 
 RustMusic is now a local music library server. Everything essential comes from the music files
@@ -215,5 +290,6 @@ albums and artists stay the ones of the 2.x versions, but several answers change
   (`RUSTMUSIC_HOST`) to serve other host names.
 - `GET /` returns a different welcome message and a `version` field.
 
+[5.0.0]: https://github.com/notneedles/RustMusic/releases/tag/5.0.0
 [4.0.0]: https://github.com/notneedles/RustMusic/releases/tag/4.0.0
 [3.0.0]: https://github.com/notneedles/RustMusic/releases/tag/3.0.0
