@@ -29,9 +29,11 @@ Archive, can add a missing album cover and details of a track.
 - `GET /tracks`, `GET /albums` and `GET /artists` built from the files' own tags. A track has
   its path, title (or file name), artist, album, album artist, track and disc numbers, year,
   genre, duration, bit rate, sample rate, channels, format, size, and the addresses of its
-  stream, cover and lookup. Albums are identified by name and album artist (or track artist),
-  ignoring case, and list their tracks by disc and track number. Artists list their albums and
-  their tracks without an album.
+  stream, cover and lookup. Albums are identified by name and album artist, ignoring case
+  (an album-artist tag on one track applies to its whole folder), or by name and folder when
+  there is no album-artist tag, so compilations stay one album (`Various Artists`) and
+  multi-disc albums in several folders stay one album when tagged. Albums list their tracks by
+  disc and track number. Artists list their albums and their tracks without an album.
 - Stable ids (64-bit FNV-1a hashes of the path, the album identity or the artist name), the
   same on every run and every system.
 - `GET /search?path=…&query=…`: case-insensitive search of tracks, albums and artists.
@@ -53,6 +55,9 @@ Archive, can add a missing album cover and details of a track.
   all. `RUSTMUSIC_MUSICBRAINZ_URL` and `RUSTMUSIC_COVERART_URL` set the service addresses (for
   tests).
 - `online` in the answer of `GET /health`.
+- `X-Content-Type-Options: nosniff` on every answer. Covers are only served when their bytes
+  are a recognised image (JPEG, PNG, GIF, WebP or BMP); the type declared inside an audio file
+  or by the Cover Art Archive is ignored.
 - An application icon (`assets/icon.ico` and `assets/icon.png`): embedded in the Windows
   executable with its version information (product name, description, version) by a
   `build.rs` that only runs the resource compiler for Windows targets, and served as

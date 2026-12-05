@@ -359,36 +359,49 @@ For every supported audio file found in the folder and its sub-folders (symbolic
 followed), the tags and audio properties are read with the [`lofty`](https://crates.io/crates/lofty)
 crate. Then:
 
-- **Albums.** An album is identified by its name together with its album artist, or the track
-  artist when the file has no album-artist tag, compared without case. Tracks without an album
-  tag belong to no album. An album's `artist` is the album-artist tag; otherwise the track
-  artist when all its tracks share one; otherwise `Various Artists`. Its tracks are ordered by
-  disc number, track number, then title. Albums are ordered by artist, then name.
+- **Albums.** Tracks without an album tag belong to no album. For the others:
+  - Within one folder, when any track of an album name carries an album-artist tag, that tag
+    is the album artist of every track of that folder with that album name.
+  - Tracks with an album artist belong to the album identified by album name and album artist,
+    compared without case, even across folders: a two-disc album in `CD1` and `CD2` folders
+    stays one album.
+  - Tracks without one belong to the album identified by album name and folder: all the tracks
+    of a folder with the same album name are one album, so a compilation without album-artist
+    tags stays together. Two folders with the same album name and no album-artist tags give
+    two albums.
 
-  So the tracks of a compilation belong together when they carry the same album-artist tag
-  (for example `Various Artists`); without that tag, each track artist gets an album of its
-  own.
-- **Artists.** An artist is a track-artist or album-artist name, compared without case (the
-  spelling of the first file by path is shown). `albums` holds the albums the artist has a
-  track on or is the album artist of; `loose_tracks` holds their tracks without an album.
-  Artists are ordered by name.
+  An album's `artist` is its album-artist tag; otherwise the track artist when all its tracks
+  share one (ignoring case); otherwise `Various Artists`. Its tracks are ordered by disc
+  number, track number, then title. Albums are ordered by artist, then name.
+- **Artists.** An artist is a track-artist or album-artist tag, compared without case (the
+  spelling of the first file by path is shown). A `Various Artists` that RustMusic only derived
+  for a compilation without tags is not an artist; the compilation is listed under each of its
+  track artists. `albums` holds the albums the artist has a track on or is the album artist
+  of; `loose_tracks` holds their tracks without an album. Artists are ordered by name.
 - <a id="ids"></a>**Ids.** Every `id` is the 64-bit FNV-1a hash, in 16 hexadecimal digits, of
-  the track's path, of the album's identity (name and artist, in lower case) or of the artist's
-  name in lower case. It is the same on every run and every system for the same input, and
-  changes when a file is moved or a tag is renamed.
+  the track's path, of the album's identity (name and album artist, or name and folder path, in
+  lower case except the path) or of the artist's name in lower case. It is the same on every
+  run and every system for the same input, and changes when a file is moved or a tag is
+  renamed.
 
 ## Covers
 
 `GET /cover?path=…` answers the cover of an audio file from the first source that has one:
 
 1. **The picture embedded in the file**: the front cover when there is one, otherwise the first
-   picture.
+   other picture.
 2. **An image file in the same folder** named `cover`, `folder`, `front` or `album`, with the
    extension `jpg`, `jpeg`, `png` or `webp`, in any case (`Folder.JPG` counts). When several
    exist, the order of that list decides.
 3. **The Cover Art Archive**, only when online extras are on and the file has an artist (or
    album-artist) tag and an album tag: the front cover (500 pixels) of the matching release
    group (see [Online extras](#online-extras)).
+
+Only real images are served: the content type of an embedded picture or a downloaded cover is
+recognised from its bytes (JPEG, PNG, GIF, WebP or BMP), whatever type the file or the server
+declares, and anything else counts as no cover from that source, so the next source is tried.
+Folder images get the type of their extension. Every answer of the server carries
+`X-Content-Type-Options: nosniff`, so browsers do not guess types either.
 
 Otherwise the answer is 404 `no cover image`. An online failure is never an error here: it is a
 404 too. Covers are only read when `/cover` is called, never during a scan.
