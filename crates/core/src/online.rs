@@ -375,6 +375,77 @@ pub fn best_release_group<'a>(
     })
 }
 
+/// Most release groups asked for a front cover in each step of [`OnlineClient::try_cover_url`].
+pub const MAX_COVER_TRIES: usize = 5;
+
+/// What a cover's web address is looked up for: a track, with its album when tagged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CoverQuery<'a> {
+    /// The album's artist (or the track's artist), for the album search.
+    pub album_artist: &'a str,
+    pub album: Option<&'a str>,
+    /// The track's artist and title, for the recording search.
+    pub artist: &'a str,
+    pub title: &'a str,
+}
+
+/// How a cover's address was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FoundBy {
+    /// Through the album's release groups.
+    Album,
+    /// Through the recording's releases.
+    Recording,
+}
+
+/// The web address of a front cover in the Cover Art Archive, and how it was found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoverAddress {
+    pub url: String,
+    pub found_by: FoundBy,
+}
+
+/// Every release group that is confidently the tagged album (same title, matching artist), in
+/// MusicBrainz's order, without repeats.
+pub fn matching_release_groups(artist: &str, album: &str, hits: &[ReleaseGroupHit]) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for hit in hits {
+        if is_mbid(&hit.id)
+            && same_title(&hit.title, album)
+            && artist_matches(artist, &hit.artist_credit)
+            && !ids.contains(&hit.id)
+        {
+            ids.push(hit.id.clone());
+        }
+    }
+    ids
+}
+
+/// The release groups of the releases of every recording that confidently is the tagged title
+/// by the tagged artist, in MusicBrainz's order, without repeats.
+pub fn release_groups_of_recordings(
+    artist: &str,
+    title: &str,
+    hits: &[RecordingHit],
+) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for hit in hits.iter().filter(|hit| {
+        is_mbid(&hit.id)
+            && title_matches(title, &hit.title)
+            && artist_matches(artist, &hit.artist_credit)
+    }) {
+        for release in &hit.releases {
+            if let Some(group) = &release.release_group
+                && is_mbid(&group.id)
+                && !ids.contains(&group.id)
+            {
+                ids.push(group.id.clone());
+            }
+        }
+    }
+    ids
+}
+
 /// The best recording that confidently matches the tagged artist and title. Among those, one
 /// on a release named like the tagged album is preferred; otherwise MusicBrainz's order (best
 /// score first) is kept.
@@ -534,26 +605,88 @@ impl OnlineClient {
         Ok(found)
     }
 
-    /// The web address of the album's front cover in the Cover Art Archive (the 500-pixel
-    /// thumbnail of its release group), for showing it elsewhere: `Ok(None)` when MusicBrainz
-    /// does not know the album or the archive has no front cover for it, `Err` when the
-    /// services could not be reached. Whether the cover exists is asked with a `HEAD` request,
-    /// so the picture itself is not downloaded.
+    /// The web address of the front cover of a track's album in the Cover Art Archive (the
+    /// 500-pixel thumbnail of a release group), for showing it elsewhere, and how it was found:
+    ///
+    /// 1. with an `album` title: the release groups that confidently are that album by
+    ///    `album_artist`, each in turn (at most [`MAX_COVER_TRIES`]) until one has a front cover;
+    /// 2. without one, or when none has a cover: the recordings that confidently are `title` by
+    ///    `artist`, and the release groups of their releases, the same way.
+    ///
+    /// `Ok(None)` when nothing was found, `Err` when the services could not be reached. Whether
+    /// a cover exists is asked with a `HEAD` request, so no picture is downloaded.
     pub async fn try_cover_url(
         &self,
-        artist: &str,
-        album: &str,
+        query: &CoverQuery<'_>,
+    ) -> Result<Option<CoverAddress>, Unavailable> {
+        let mut tried: Vec<String> = Vec::new();
+        if let Some(album) = query.album.filter(|album| !album.trim().is_empty()) {
+            let search = format!(
+                "releasegroup:\"{}\" AND artist:\"{}\"",
+                lucene_escape(album),
+                lucene_escape(query.album_artist)
+            );
+            let answer: ReleaseGroupSearch =
+                self.musicbrainz_search("release-group", &search).await?;
+            let candidates =
+                matching_release_groups(query.album_artist, album, &answer.release_groups);
+            if let Some(url) = self.first_front_cover(&candidates, &mut tried).await? {
+                return Ok(Some(CoverAddress {
+                    url,
+                    found_by: FoundBy::Album,
+                }));
+            }
+        }
+        if !query.title.trim().is_empty() && !query.artist.trim().is_empty() {
+            let search = format!(
+                "recording:\"{}\" AND artist:\"{}\"",
+                lucene_escape(query.title),
+                lucene_escape(query.artist)
+            );
+            let answer: RecordingSearch = self.musicbrainz_search("recording", &search).await?;
+            let candidates =
+                release_groups_of_recordings(query.artist, query.title, &answer.recordings);
+            if let Some(url) = self.first_front_cover(&candidates, &mut tried).await? {
+                return Ok(Some(CoverAddress {
+                    url,
+                    found_by: FoundBy::Recording,
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The address of the first of `candidates` (release group IDs, at most
+    /// [`MAX_COVER_TRIES`], skipping those in `tried`) that has a front cover.
+    async fn first_front_cover(
+        &self,
+        candidates: &[String],
+        tried: &mut Vec<String>,
     ) -> Result<Option<String>, Unavailable> {
+        for release_group in candidates
+            .iter()
+            .filter(|id| !tried.contains(id))
+            .take(MAX_COVER_TRIES)
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            tried.push(release_group.clone());
+            if let Some(url) = self.front_cover_url(&release_group).await? {
+                return Ok(Some(url));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The address of the release group's front cover, if the archive has one.
+    async fn front_cover_url(&self, release_group: &str) -> Result<Option<String>, Unavailable> {
         const SERVICE: &str = "Cover Art Archive";
-        let Some(release_group) = self.release_group(artist, album).await? else {
-            return Ok(None);
-        };
         if self.backoff.is_active() {
             return Err(Unavailable);
         }
         let url = endpoint(
             &self.coverart_url,
-            &["release-group", &release_group, COVER_SIZE],
+            &["release-group", release_group, COVER_SIZE],
         )?;
         let response = self
             .http
@@ -1097,37 +1230,135 @@ mod tests {
         assert!(!backoff.is_active());
     }
 
+    #[test]
+    fn every_matching_release_group_is_a_candidate_in_order() {
+        let hits = [
+            release_group(ID1, "Intense", "Laylow"),
+            release_group(ID2, "Intense (Deluxe)", "Laylow"),
+            release_group(ID3, "intense", "Laylow"),
+            release_group(ID1, "Intense", "Laylow"),
+            release_group("not-an-id", "Intense", "Laylow"),
+        ];
+        assert_eq!(
+            matching_release_groups("Laylow", "Intense", &hits),
+            [ID1.to_owned(), ID3.to_owned()]
+        );
+        assert!(matching_release_groups("Someone", "Intense", &hits).is_empty());
+    }
+
+    #[test]
+    fn the_release_groups_of_matching_recordings_are_candidates() {
+        let mut ours = recording(
+            ID1,
+            "BESTFRIEND",
+            "Laylow",
+            &["Intense", "Intense (Deluxe)"],
+        );
+        let mut theirs = recording(ID2, "BESTFRIEND", "Someone Else", &["Other"]);
+        // Release groups with real IDs (the helper gives placeholders, which are refused).
+        for (release, id) in ours.releases.iter_mut().zip([ID3, ID1]) {
+            release.release_group.as_mut().unwrap().id = id.to_owned();
+        }
+        theirs.releases[0].release_group.as_mut().unwrap().id = ID2.to_owned();
+        let hits = [ours, theirs];
+        let found = release_groups_of_recordings("Laylow", "BESTFRIEND", &hits);
+        assert_eq!(found, [ID3.to_owned(), ID1.to_owned()]);
+        assert!(release_groups_of_recordings("Laylow", "Another Song", &hits).is_empty());
+    }
+
     mod cover_address {
         use super::super::*;
-        use serde_json::json;
+        use serde_json::{Value, json};
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
-        const GROUP: &str = "33333333-0000-4000-8000-000000000001";
+        const ARTIST_ID: &str = "44444444-0000-4000-8000-000000000001";
 
-        async fn client_with(server: &MockServer, groups: serde_json::Value) -> OnlineClient {
+        fn group_id(n: usize) -> String {
+            format!("33333333-0000-4000-8000-{n:012}")
+        }
+
+        fn groups(count: usize, title: &str) -> Value {
+            let groups: Vec<Value> = (1..=count)
+                .map(|n| {
+                    json!({
+                        "id": group_id(n), "score": 100, "title": title, "primary-type": "Album",
+                        "artist-credit": [{ "name": "Laylow", "artist": { "id": ARTIST_ID, "name": "Laylow" } }]
+                    })
+                })
+                .collect();
+            json!({ "count": count, "offset": 0, "release-groups": groups })
+        }
+
+        fn recordings(groups: &[usize]) -> Value {
+            let releases: Vec<Value> = groups
+                .iter()
+                .map(|n| {
+                    json!({
+                        "id": format!("55555555-0000-4000-8000-{n:012}"), "title": "Intense",
+                        "release-group": { "id": group_id(*n), "primary-type": "Album" }
+                    })
+                })
+                .collect();
+            json!({ "count": 1, "offset": 0, "recordings": [{
+                "id": "66666666-0000-4000-8000-000000000001", "title": "BESTFRIEND", "score": 100,
+                "artist-credit": [{ "name": "Laylow", "artist": { "id": ARTIST_ID, "name": "Laylow" } }],
+                "releases": releases
+            }] })
+        }
+
+        async fn server_with(
+            release_groups: Value,
+            recording_answer: Value,
+            covers: &[usize],
+        ) -> MockServer {
+            let server = MockServer::start().await;
             Mock::given(method("GET"))
                 .and(path("/ws/2/release-group"))
-                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                    "created": "2026-12-05T00:00:00.000Z",
-                    "count": 1,
-                    "offset": 0,
-                    "release-groups": groups,
-                })))
-                .mount(server)
+                .respond_with(ResponseTemplate::new(200).set_body_json(release_groups))
+                .mount(&server)
                 .await;
+            Mock::given(method("GET"))
+                .and(path("/ws/2/recording"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(recording_answer))
+                .mount(&server)
+                .await;
+            for n in covers {
+                Mock::given(method("HEAD"))
+                    .and(path(format!(
+                        "/caa/release-group/{}/front-500",
+                        group_id(*n)
+                    )))
+                    .respond_with(
+                        ResponseTemplate::new(307).insert_header("location", "/image.jpg"),
+                    )
+                    .mount(&server)
+                    .await;
+            }
+            Mock::given(method("HEAD"))
+                .and(path("/image.jpg"))
+                .respond_with(ResponseTemplate::new(200))
+                .mount(&server)
+                .await;
+            Mock::given(method("HEAD"))
+                .respond_with(ResponseTemplate::new(404))
+                .mount(&server)
+                .await;
+            server
+        }
+
+        fn client(server: &MockServer) -> OnlineClient {
             let base = Url::parse(&format!("{}/ws/2", server.uri())).unwrap();
             let caa = Url::parse(&format!("{}/caa", server.uri())).unwrap();
             OnlineClient::new(base, caa).unwrap()
         }
 
-        fn northern_lights() -> serde_json::Value {
-            json!([{
-                "id": GROUP, "score": 100, "title": "Northern Lights", "primary-type": "Album",
-                "artist-credit": [{ "name": "Aurora Fields", "artist": {
-                    "id": "44444444-0000-4000-8000-000000000001", "name": "Aurora Fields" } }]
-            }])
-        }
+        const QUERY: CoverQuery<'static> = CoverQuery {
+            album_artist: "Laylow",
+            album: Some("Intense"),
+            artist: "Laylow",
+            title: "BESTFRIEND",
+        };
 
         async fn requests(server: &MockServer) -> Vec<(String, String)> {
             server
@@ -1139,83 +1370,97 @@ mod tests {
                 .collect()
         }
 
+        fn url(server: &MockServer, n: usize) -> String {
+            format!(
+                "{}/caa/release-group/{}/front-500",
+                server.uri(),
+                group_id(n)
+            )
+        }
+
         #[tokio::test]
-        async fn the_address_of_a_known_front_cover_is_given_without_downloading_it() {
-            let server = MockServer::start().await;
-            let client = client_with(&server, northern_lights()).await;
-            Mock::given(method("HEAD"))
-                .and(path(format!("/caa/release-group/{GROUP}/front-500")))
-                .respond_with(ResponseTemplate::new(200))
-                .mount(&server)
-                .await;
-            let address = client
-                .try_cover_url("Aurora Fields", "Northern Lights")
-                .await
-                .unwrap();
+        async fn the_second_release_group_is_asked_when_the_first_has_no_cover() {
+            let server = server_with(groups(2, "Intense"), recordings(&[]), &[2]).await;
+            let found = client(&server).try_cover_url(&QUERY).await.unwrap();
             assert_eq!(
-                address,
-                Some(format!(
-                    "{}/caa/release-group/{GROUP}/front-500",
-                    server.uri()
-                ))
+                found,
+                Some(CoverAddress {
+                    url: url(&server, 2),
+                    found_by: FoundBy::Album
+                })
             );
             let asked = requests(&server).await;
             assert!(
                 asked
                     .iter()
-                    .all(|(verb, path)| !(verb == "GET" && path.starts_with("/caa"))),
-                "{asked:?}"
+                    .all(|(verb, path)| verb != "GET" || path.starts_with("/ws/2")),
+                "no picture is downloaded: {asked:?}"
             );
-            // Asked again: the release group is remembered.
-            client
-                .try_cover_url("Aurora Fields", "Northern Lights")
-                .await
-                .unwrap();
-            let searches = requests(&server)
-                .await
-                .iter()
-                .filter(|(_, path)| path == "/ws/2/release-group")
-                .count();
-            assert_eq!(searches, 1);
+            assert!(
+                !asked.iter().any(|(_, path)| path == "/ws/2/recording"),
+                "the recording is not searched once a cover is found: {asked:?}"
+            );
         }
 
         #[tokio::test]
-        async fn no_front_cover_or_an_unknown_album_gives_none() {
-            let server = MockServer::start().await;
-            let client = client_with(&server, northern_lights()).await;
-            Mock::given(method("HEAD"))
-                .respond_with(ResponseTemplate::new(404))
-                .mount(&server)
-                .await;
+        async fn without_an_album_title_the_recording_leads_to_the_cover() {
+            let server = server_with(groups(0, "Intense"), recordings(&[7, 8]), &[8]).await;
+            let query = CoverQuery {
+                album: None,
+                ..QUERY
+            };
+            let found = client(&server).try_cover_url(&query).await.unwrap();
             assert_eq!(
-                client
-                    .try_cover_url("Aurora Fields", "Northern Lights")
-                    .await
-                    .unwrap(),
-                None
+                found,
+                Some(CoverAddress {
+                    url: url(&server, 8),
+                    found_by: FoundBy::Recording
+                })
             );
-            // A different album: MusicBrainz's only answer does not match it.
-            assert_eq!(
-                client
-                    .try_cover_url("Aurora Fields", "Somewhere Else")
+            assert!(
+                !requests(&server)
                     .await
-                    .unwrap(),
-                None
+                    .iter()
+                    .any(|(_, path)| path == "/ws/2/release-group"),
+                "no album search without an album title"
             );
+        }
+
+        #[tokio::test]
+        async fn when_the_album_has_no_cover_the_recording_is_tried() {
+            let server = server_with(groups(1, "Intense"), recordings(&[1, 9]), &[9]).await;
+            let found = client(&server).try_cover_url(&QUERY).await.unwrap();
+            assert_eq!(found.map(|found| found.found_by), Some(FoundBy::Recording));
+            // The release group already tried for the album is not asked again.
+            let heads = requests(&server)
+                .await
+                .iter()
+                .filter(|(verb, path)| verb == "HEAD" && path.contains(&group_id(1)))
+                .count();
+            assert_eq!(heads, 1);
+        }
+
+        #[tokio::test]
+        async fn nothing_found_gives_none_and_the_tries_are_capped() {
+            let server = server_with(groups(8, "Intense"), recordings(&[]), &[]).await;
+            assert_eq!(client(&server).try_cover_url(&QUERY).await.unwrap(), None);
+            let heads = requests(&server)
+                .await
+                .iter()
+                .filter(|(verb, _)| verb == "HEAD")
+                .count();
+            assert_eq!(heads, MAX_COVER_TRIES);
         }
 
         #[tokio::test]
         async fn a_server_error_is_not_taken_for_no_cover() {
             let server = MockServer::start().await;
-            let client = client_with(&server, northern_lights()).await;
-            Mock::given(method("HEAD"))
+            Mock::given(method("GET"))
                 .respond_with(ResponseTemplate::new(500))
                 .mount(&server)
                 .await;
             assert_eq!(
-                client
-                    .try_cover_url("Aurora Fields", "Northern Lights")
-                    .await,
+                client(&server).try_cover_url(&QUERY).await,
                 Err(Unavailable)
             );
         }
