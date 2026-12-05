@@ -828,7 +828,7 @@ mod tests {
         assert_eq!(shuffled.current(), Some(&current));
         assert_eq!(shuffled.len(), 3);
 
-        let mut last = queue(&["a", "b"], 1);
+        let mut last = self::queue(&["a", "b"], 1);
         let revision = last.revision();
         last.clear_upcoming();
         assert_eq!(last.revision(), revision, "nothing to clear");

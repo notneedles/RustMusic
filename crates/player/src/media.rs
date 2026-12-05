@@ -245,11 +245,7 @@ impl Publisher {
                 } else {
                     told.position
                 };
-                let drift = if position > expected {
-                    position - expected
-                } else {
-                    expected - position
-                };
+                let drift = position.abs_diff(expected);
                 Updates {
                     metadata,
                     playback: metadata || told.status != status || drift > POSITION_TOLERANCE,

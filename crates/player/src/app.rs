@@ -1029,6 +1029,8 @@ impl PlayerApp {
             self.sidebar(ui);
             if self.show_queue {
                 self.queue_panel(ui);
+            } else {
+                self.queue_drag = None;
             }
             let area = self.main_area(ui);
             self.player_pill(&ctx, area);

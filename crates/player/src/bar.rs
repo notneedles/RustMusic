@@ -575,7 +575,7 @@ impl PlayerApp {
 
     /// The row of the current track.
     fn current_row(&mut self, ui: &Ui, rect: Rect, track: &Track) {
-        let id = Id::new(("queue-current", &track.id));
+        let id = Id::unique(("queue-current", &track.id));
         let label = format!("Playing: {}", track.title);
         let response = ui.interact(rect, id, Sense::hover());
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
@@ -593,7 +593,7 @@ impl PlayerApp {
         track: &Track,
     ) -> Option<RowAction> {
         let palette = widgets::palette(ui);
-        let id = Id::new(("queue-row", offset));
+        let id = Id::unique(("queue-row", offset));
         let label = format!("Up next: {}", track.title);
         let response = ui.interact(rect, id, Sense::click_and_drag());
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
