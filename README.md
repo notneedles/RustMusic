@@ -126,8 +126,21 @@ at the bottom of the sidebar shows the progress. The folder is remembered: the n
 shows your library at once from a saved copy, and checks the folder again in the background,
 reading only the files that changed.
 
-To use another folder, open **Settings** and click **Change folder…**. After you add or
-change files, click the round arrow at the top right of the page (or **Rescan** in Settings).
+While the player is open, it watches the folder: files you add, change or remove show up by
+themselves a few seconds after the changes stop (copying a whole album gives one or two scans,
+not one per file; during a long copy the library is brought up to date every half minute). A
+scan reads only the files that changed. It never interrupts what plays and never changes the
+queue; when the album or artist page you are on no longer exists, you are taken to the albums
+or artists. You can turn this off in **Settings** ("Scan automatically when files change").
+
+Where the folder cannot be watched, RustMusic looks for changes every 10 minutes instead, and
+Settings says why in one line under the switch. This happens when the folder is on a network
+share (NFS, SMB/CIFS, SSHFS and similar, or a network drive on Windows), whose changes are often
+not reported, when Linux's limit of watched folders is reached (very large libraries; the limit
+is `fs.inotify.max_user_watches`), or when the system reports an error while watching.
+
+To use another folder, open **Settings** and click **Change folder…**. To check the folder at
+once, click the round arrow at the top right of the page (or **Rescan** in Settings).
 
 Files that have a music extension but cannot be read (damaged, or not really in the format
 their name says) are left out. The sidebar then says, for example, "2 files could not be
@@ -226,6 +239,21 @@ The queue button on the right of the player opens **Playing Next**, a rounded pa
 right of the window. It shows the track that plays and the tracks after it, in the order they
 will play. Double-click one to play it. The button shows a dot while the panel is open.
 
+The tracks after the current one can be changed without interrupting it:
+
+- **Remove a track**: point at its row and click the cross at its right end, or open its menu
+  (the three dots next to the cross, or a right click on the row) and choose **Remove from
+  Queue**.
+- **Play a track next**: choose **Play Next** in its menu; it moves to the top of the list.
+  **Play Now** in the same menu plays it at once, like a double-click.
+- **Reorder**: drag a row up or down; a line shows where it will go.
+- **Clear**, next to the "Next up" heading, removes every track after the current one. The
+  current track keeps playing.
+
+With shuffle off, the new order is kept when you later turn shuffle on and off again. With
+shuffle on, the changes apply to the shuffled order; turning shuffle off goes back to the order
+of the list, as before.
+
 ### The track menu
 
 Every track row (on album and artist pages, in the tracks table, in search results and on the
@@ -267,12 +295,45 @@ Shuffle is the first button on the left of the player, repeat the last of the pl
 | Ctrl+F (Cmd+F on macOS) | Go to the search field |
 | Escape | Close the open menu; otherwise go back to the previous page |
 
+### Media keys and the system's media controls
+
+The play/pause, next and previous keys of your keyboard (on many laptops with Fn), and the
+buttons of headsets that have them, control RustMusic also when its window is not in front or
+is minimised. The system's media panel shows the title, artist, album, length, position and
+whether the track plays or is paused, with the cover when the track has one (embedded, a
+cover file in its folder, or one found online earlier).
+
+| System | How it works | What you see |
+| --- | --- | --- |
+| Windows 10 and 11 | The System Media Transport Controls | The media keys; the media box that appears with the volume (Windows 10) or in the quick settings (Windows 11) |
+| macOS | The Now Playing centre and the remote commands | The keys with ⏮ ⏯ ⏭ (F7 to F9); Now Playing in Control Centre |
+| Linux | MPRIS over D-Bus (`org.mpris.MediaPlayer2.rustmusic`) | The media keys, where your desktop passes them to MPRIS players (GNOME, KDE Plasma and others do); the media controls of the desktop; `playerctl` |
+
+Play, pause, play/pause, next, previous and stop work everywhere; previous restarts the track
+after three seconds, like the button. Where the system offers it, you can also move the
+position from its panel (fast forward and rewind on Windows move by 10 seconds). The system's
+volume, shuffle and repeat controls are not used.
+
+Where it does not work:
+
+- On Linux, it needs a D-Bus session bus, which every desktop has. Without one (some minimal
+  window managers, or a session over SSH), the player works as before and only the keys do
+  nothing. If your desktop does not pass media keys to MPRIS players, bind them yourself to
+  `playerctl play-pause`, `playerctl next` and `playerctl previous`. A second RustMusic
+  window registers as `org.mpris.MediaPlayer2.rustmusic.instance<number>`.
+- On macOS, the keys go to the app that played sound last: after another app has played,
+  press play in RustMusic once to get them back.
+- When the system's interface cannot be set up, RustMusic says so in one line of its log and
+  works as before, without media keys.
+
 ### Settings and themes
 
 **Settings** (at the bottom of the sidebar) has:
 
-- **Music folder**: the folder, its numbers of tracks, albums and artists, **Change folder…**
-  and **Rescan**.
+- **Music folder**: the folder, its numbers of tracks, albums and artists, **Change folder…**,
+  **Rescan**, and the switch "Scan automatically when files change" (on by default, see
+  [First start and the music folder](#first-start-and-the-music-folder)), with a line under it
+  that says when the folder is checked every 10 minutes instead of being watched.
 - **Online extras**: the switch "Find missing album covers online" (see
   [Covers and online extras](#covers-and-online-extras)).
 - **Appearance**: a dark theme (the default) and a light theme.
@@ -284,8 +345,23 @@ Shuffle is the first button on the left of the player, repeat the last of the pl
 
 ![The home page in the light theme, with a track playing](docs/screenshots/home-light.png)
 
-The player remembers the folder, the online switch, the theme, the volume, mute, shuffle and
-repeat.
+The player remembers the folder, the online switch, the automatic scan switch, the theme, the
+volume, mute, shuffle and repeat (in `settings.json`), the size and position of the window and
+whether it was maximised (in `window.ron`), and the queue with the current track and the
+position in it (in `queue.json`); see
+[Where the player keeps its files](#where-the-player-keeps-its-files).
+
+At the next start, the window opens where it was, at its size (maximised if it was). On
+Windows, a window that was on a screen that is no longer connected is moved onto one that is;
+on macOS, the system places it on a connected screen. On Linux under X11 the position is
+restored as it was and the window manager keeps the window on a screen; under Wayland the
+system always places the window, and only its size and maximised state are restored. The queue comes
+back once the folder has been checked, paused: the player shows the track that was playing at
+the position where it stopped, and pressing play continues from there. Tracks that are no
+longer in the folder are left out of the queue. If the track that was playing is gone, the
+tracks that were to come after it are kept, with none playing: press play to start the first
+of them. The queue is saved when the track or the queue changes, when you pause, every few
+seconds while music plays, and when the window closes.
 
 ## Audio formats
 
@@ -344,16 +420,24 @@ folders. Turning it on again looks again for the covers that were missing.
 | | Windows | macOS | Linux |
 | --- | --- | --- | --- |
 | Settings | `%APPDATA%\RustMusic\config\settings.json` | `~/Library/Application Support/RustMusic/settings.json` | `~/.config/rustmusic/settings.json` |
+| Queue | `%APPDATA%\RustMusic\config\queue.json` | `~/Library/Application Support/RustMusic/queue.json` | `~/.config/rustmusic/queue.json` |
+| Window size and position | `%APPDATA%\RustMusic\config\window.ron` | `~/Library/Application Support/RustMusic/window.ron` | `~/.config/rustmusic/window.ron` |
 | Library cache | `%LOCALAPPDATA%\RustMusic\cache\library-cache.json` | `~/Library/Caches/RustMusic/library-cache.json` | `~/.cache/rustmusic/library-cache.json` |
 | Covers found online | `%LOCALAPPDATA%\RustMusic\cache\covers\` | `~/Library/Caches/RustMusic/covers/` | `~/.cache/rustmusic/covers/` |
+| Cover for the system's media panel | `%LOCALAPPDATA%\RustMusic\cache\now-playing\` | `~/Library/Caches/RustMusic/now-playing/` | `~/.cache/rustmusic/now-playing/` |
 
 On Linux, `$XDG_CONFIG_HOME` and `$XDG_CACHE_HOME` replace `~/.config` and `~/.cache` when
 they are set.
 
 The settings file is small JSON. If it is damaged, the player starts with the default settings
-and says so, and writes a new file the next time a setting changes. The library cache holds
-the tags read from each file, so that the next start is quick; it is rebuilt when it is
-missing, damaged or made for another folder. All three can be deleted at any time.
+and says so, and writes a new file the next time a setting changes. The queue file is small
+JSON too (the paths of the queued tracks, their order, and the position); a damaged one is
+ignored. `window.ron` is written by the window library (eframe). The library cache holds the
+tags read from each file, so that the next start is quick; it is rebuilt when it is missing,
+damaged or made for another folder. The `now-playing` folder holds at most two pictures: the
+cover of the current track, when it is embedded in the file or was found online, written there
+for the system's media panel. All of them can be deleted at any time (while the player is
+closed, for the queue and the window).
 
 ## Known limits
 
@@ -365,12 +449,19 @@ missing, damaged or made for another folder. All three can be deleted at any tim
   macOS Gatekeeper warn on the first start (see [Download and run](#download-and-run)).
 - There is no build for Intel Macs, for Linux on ARM or for Windows on ARM. You can build
   those yourself (see [Build from source](#build-from-source)).
-- One music folder at a time. Changes in the folder show after **Rescan** or the next start;
-  the folder is not watched.
-- No playlists, no editing of tags, no equalizer, and no media keys or system media controls.
-  The sound device cannot be chosen: the default device is used.
+- One music folder at a time. Changes in a folder on a network share, or one that cannot be
+  watched, show only after the next check (every 10 minutes), **Rescan** or the next start.
+- No playlists, no editing of tags and no equalizer. The sound device cannot be chosen: the
+  default device is used.
+- Media keys on Linux need a D-Bus session bus and a desktop that passes the keys to MPRIS
+  players; on macOS they go to the app that played sound last. The system's volume, shuffle and
+  repeat controls are not used.
+- On Linux under Wayland, the window's position is not restored (the system places it). Under
+  X11, RustMusic does not itself check that the restored position is on a connected screen; it
+  relies on the window manager for that.
 - Search shows at most 100 tracks.
-- The queue cannot be reordered, and tracks cannot be removed from it.
+- The queue cannot be saved as a playlist, and the current track cannot be removed from it
+  (play another one, or clear the rest of the queue).
 - "Recently added" follows the files' modification times: files copied without their times
   count as new, and a tag edit that changes a file makes it new again.
 - The floating player is nearly opaque: what scrolls under it shows through only a little,
@@ -409,7 +500,7 @@ run the server must start `rustmusic-server` now (see [CHANGELOG.md](CHANGELOG.m
    .\rustmusic-server.exe      # Windows
    ```
 
-   It logs `RustMusic 5.1.0 listening on http://127.0.0.1:8080` and runs until you stop it
+   It logs `RustMusic 5.2.0 listening on http://127.0.0.1:8080` and runs until you stop it
    (Ctrl+C). That is all: no setting is required.
 3. Ask for the tracks of a music folder:
 
@@ -455,7 +546,7 @@ All routes answer `GET` requests. Lists and errors are JSON with `snake_case` fi
 | Route      | Parameters                                   | Answer |
 | ---------- | -------------------------------------------- | ------ |
 | `/`        | none                                         | Welcome message and version. |
-| `/health`  | none                                         | `{"status": "ok", "version": "5.1.0", "online": true}` |
+| `/health`  | none                                         | `{"status": "ok", "version": "5.2.0", "online": true}` |
 | `/favicon.ico` | none                                     | The RustMusic icon (`image/x-icon`). |
 | `/tracks`  | `path`: folder                               | The tracks of the folder and the files that could not be read. |
 | `/albums`  | `path`: folder                               | The albums of the folder and the files that could not be read. |
@@ -476,10 +567,10 @@ curl http://127.0.0.1:8080/
 ```
 
 ```json
-{ "message": "Welcome to RustMusic 5.1.0", "version": "5.1.0" }
+{ "message": "Welcome to RustMusic 5.2.0", "version": "5.2.0" }
 ```
 
-`/health` answers `{"status": "ok", "version": "5.1.0", "online": true}`, where `online` says
+`/health` answers `{"status": "ok", "version": "5.2.0", "online": true}`, where `online` says
 whether the online extras are turned on. It never contacts anything.
 
 `/favicon.ico` answers the RustMusic icon, so a browser tab pointed at the server shows it. It
@@ -770,7 +861,7 @@ Two things can use the internet, and only when they are asked for: step 3 of `/c
 - **To whom.** Search requests go to the MusicBrainz web service (`musicbrainz.org`); cover
   images come from the Cover Art Archive (`coverartarchive.org`, which redirects to the
   Internet Archive where the images are stored). Neither needs a key or an account. Every
-  request carries the User-Agent `RustMusic/5.1.0 ( https://github.com/notneedles/RustMusic )`,
+  request carries the User-Agent `RustMusic/5.2.0 ( https://github.com/notneedles/RustMusic )`,
   as MusicBrainz asks.
 - **One request per second.** MusicBrainz asks every application to send at most one request
   per second, and blocks addresses that send more. The server sends at most one MusicBrainz
@@ -881,9 +972,20 @@ The tests need no internet access and no real music file:
 - `crates/player/tests/rtl.rs` checks the layout of Hebrew and Arabic names with real fonts.
   It only runs on Linux and needs the Noto fonts (`sudo apt install fonts-noto-core`); without
   them it fails rather than skipping.
+- `crates/player/tests/mpris.rs` (Linux) starts the player's media controls on a D-Bus
+  session bus, checks that it is listed as an MPRIS player that shows the current track, and
+  that `PlayPause`, `Next` and `Play` calls from another connection reach playback (with the
+  fake sound output). It needs a session bus of its own, so it is ignored by default; run it
+  with `dbus-run-session` (package `dbus`):
+
+  ```sh
+  dbus-run-session -- cargo test --locked -p rustmusic --test mpris -- --ignored
+  ```
 
 The player has a self-test that opens the real window on a small generated library, visits
-the pages, draws frames and exits with status 0 when everything worked:
+the pages, draws frames and exits with status 0 when everything worked. It also prints one
+line saying whether the system's media controls were set up (and through which interface, or
+why not):
 
 ```sh
 cargo run -p rustmusic -- --self-test
@@ -907,13 +1009,15 @@ SCREENSHOT_DIR=$PWD/screenshots cargo test --locked -p rustmusic --test screensh
 GitHub Actions:
 
 - `.github/workflows/ci.yml` runs on Linux for every push and pull request: formatting,
-  clippy, the tests, a check that the server pulls in no window or sound crate, and the
-  player's self-test under Xvfb. A second job renders the screenshots and keeps them as the
+  clippy, the tests, a check that the server pulls in no window or sound crate, the media
+  controls test on a private D-Bus session bus, and the player's self-test under Xvfb (with a
+  session bus, so that its media controls are set up). A second job renders the screenshots and keeps them as the
   `screenshots` artifact.
 - `.github/workflows/release.yml` builds the release archives:
   - Linux: the tests, the player built against glibc on Ubuntu 22.04 (the log shows the
     glibc version and the libraries it links), `rustmusic-server` built statically for musl
-    (checked), the server's smoke test and the player's self-test under Xvfb.
+    (checked), the server's smoke test and the player's self-test under Xvfb (without a D-Bus
+    session bus, which checks that the player starts without one).
   - Windows: the tests, both programs built with the C runtime linked in (checked: neither
     refers to `VCRUNTIME140.dll`), a check of the icon and version information of both, the
     smoke test and the self-test.
@@ -924,7 +1028,7 @@ GitHub Actions:
   The smoke test starts `rustmusic-server` with no configuration except
   `RUSTMUSIC_ONLINE=false` and a free port; it must answer `/health` with the right version,
   refuse a foreign `Host` and list an empty folder. Each archive's contents are listed in the
-  log and checked. Pushing a tag that is exactly the workspace version (for example `5.0.0`)
+  log and checked. Pushing a tag that is exactly the workspace version (for example `5.2.0`)
   also creates the GitHub release with the three archives, `SHA256SUMS.txt` and that version's
   section of `CHANGELOG.md` as notes, or adds the files to the release if it already exists.
   Starting the workflow by hand is a dry run that only keeps the archives as workflow

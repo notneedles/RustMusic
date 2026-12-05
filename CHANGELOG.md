@@ -6,6 +6,53 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 uses version numbers of the form `MAJOR.MINOR.PATCH`. Versions before 3.0.0 were development
 versions without a changelog.
 
+## [5.2.0] - 2026-12-05
+
+Media keys, an automatic scan of the music folder, a player that remembers its window and its
+queue, and a queue that can be edited. The server, its routes and its answers are unchanged.
+
+### Added
+
+- **Media keys and the system's media controls** on Windows, macOS and Linux: the keyboard's
+  play/pause, next and previous keys (and headset buttons) control RustMusic also when its
+  window is not in front, and the system's media panel shows the title, artist, album, length,
+  position, playing or paused, and the cover. It uses the System Media Transport Controls on
+  Windows, the Now Playing centre and remote commands on macOS, and MPRIS over D-Bus on Linux
+  (as `org.mpris.MediaPlayer2.rustmusic`, without any extra system library). Play, pause,
+  play/pause, next, previous and stop are handled, and moving the position where the system
+  offers it. When the system's interface cannot be set up (for example without a D-Bus session
+  bus), the player works as before and logs one line.
+- **Automatic scan**, on by default: the music folder is watched, and once files have been
+  added, changed or removed and the changes have stopped for a few seconds (or at the latest
+  after half a minute of continuous changes), the folder is scanned again, reading only the
+  files that changed. Copying an album gives one or two scans. Where the folder cannot be
+  watched (a network share, Linux's limit of watched folders, an error of the system), it is
+  checked every 10 minutes instead and Settings says why. A scan never interrupts playback or
+  changes the queue; when the open album or artist no longer exists, its list is shown. The
+  switch "Scan automatically when files change" is in Settings; the Rescan button stays.
+- **The window is remembered**: its size, position and maximised state are restored at the
+  next start (in `window.ron` next to the settings).
+- **The queue is remembered**: the queue, the current track and the position in it are saved
+  (in `queue.json` next to the settings) and restored paused at the next start, once the folder
+  has been checked; press play to continue where it stopped. Tracks that are no longer in the
+  folder are left out; if the current one is gone, the tracks after it are kept with none
+  playing.
+- **Editing the queue** in Playing Next: a cross on each upcoming row removes it, its menu (the
+  three dots or a right click) has **Play Now**, **Play Next** (to the top) and **Remove from
+  Queue**, rows can be dragged to reorder them, and **Clear** removes everything after the
+  current track. All of it works with shuffle on and off and never interrupts the current
+  track.
+- `rustmusic --self-test` prints a line saying whether the media controls were set up.
+
+### Changed
+
+- When the album or artist page that is open disappears after a scan, the albums or artists
+  page is shown instead of the home page.
+- A scan that finds nothing new leaves the page as it is, including the selected row.
+
+The settings file of 5.1.0 is read as it is; the automatic scan is on when it has no setting
+for it.
+
 ## [5.1.0] - 2026-12-05
 
 A new look for the player: floating rounded panels, a home page with what you added last, a
@@ -336,6 +383,7 @@ albums and artists stay the ones of the 2.x versions, but several answers change
   (`RUSTMUSIC_HOST`) to serve other host names.
 - `GET /` returns a different welcome message and a `version` field.
 
+[5.2.0]: https://github.com/notneedles/RustMusic/releases/tag/5.2.0
 [5.1.0]: https://github.com/notneedles/RustMusic/releases/tag/5.1.0
 [5.0.0]: https://github.com/notneedles/RustMusic/releases/tag/5.0.0
 [4.0.0]: https://github.com/notneedles/RustMusic/releases/tag/4.0.0
