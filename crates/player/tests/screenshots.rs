@@ -423,10 +423,12 @@ fn screenshots() {
             // The tracks table, scrolled, with a selected row.
             click(&mut harness, "Tracks");
             settle(&mut harness, |app| app.page() == &Page::Tracks);
-            harness
-                .get_by_role_and_label(Role::Button, "Night Bus")
-                .scroll_to_me();
-            harness.run_ok();
+            // Its rows are only laid out when in view: scroll first, then pick one.
+            let at = harness
+                .get_by_role_and_label(Role::Button, "Sandstorm")
+                .rect()
+                .center();
+            wheel(&mut harness, at, 600.0);
             harness
                 .get_by_role_and_label(Role::Button, "Night Bus")
                 .click();
