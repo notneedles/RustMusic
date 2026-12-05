@@ -4410,7 +4410,7 @@ dependencies = [
 
 [[package]]
 name = "rustmusic"
-version = "5.3.2"
+version = "5.4.0"
 dependencies = [
  "directories",
  "dunce",
@@ -4445,7 +4445,7 @@ dependencies = [
 
 [[package]]
 name = "rustmusic-core"
-version = "5.3.2"
+version = "5.4.0"
 dependencies = [
  "actix-web",
  "dunce",
@@ -4457,11 +4457,12 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "wiremock",
 ]
 
 [[package]]
 name = "rustmusic-server"
-version = "5.3.2"
+version = "5.4.0"
 dependencies = [
  "actix-cors",
  "actix-files",
