@@ -74,15 +74,11 @@ fn self_test() -> Result<String, String> {
                     scan_timing: ScanTiming::default(),
                     updates_allowed: false,
                     discord_allowed: false,
-                    flacora_home: Some(
-                        paths
-                            .settings_file
-                            .as_ref()
-                            .unwrap()
-                            .parent()
-                            .unwrap()
-                            .join("flacora"),
-                    ),
+                    flacora_home: paths
+                        .settings_file
+                        .as_ref()
+                        .and_then(|file| file.parent())
+                        .map(|folder| folder.join("flacora")),
                 },
             );
             Ok(Box::new(SelfTest {

@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "extensions": {
+    "amazon-web": {
+      "version": "1.0.3"
+    },
+    "apple-web": {
+      "version": "1.0.1"
+    },
+    "betterlyrics": {
+      "version": "1.0.1"
+    },
+    "cyan-dl": {
+      "version": "1.0.2"
+    },
+    "deezer-web": {
+      "version": "1.0.3"
+    },
+    "doubledouble": {
+      "version": "1.0.3"
+    },
+    "flacdownloader": {
+      "version": "1.0.3"
+    },
+    "lrc-red": {
+      "version": "1.0.1"
+    },
+    "lrclib": {
+      "version": "1.0.1"
+    },
+    "lucida": {
+      "version": "1.0.4"
+    },
+    "lyricsplus": {
+      "version": "1.0.1"
+    },
+    "monochrome": {
+      "version": "1.0.3"
+    },
+    "musicbrainz": {
+      "version": "1.0.1"
+    },
+    "musixmatch": {
+      "version": "1.0.1"
+    },
+    "odesli": {
+      "version": "1.0.2"
+    },
+    "odskyler": {
+      "version": "1.0.2"
+    },
+    "qobuz-web": {
+      "version": "1.0.3"
+    },
+    "spotify-web": {
+      "version": "1.0.3"
+    },
+    "squigly": {
+      "version": "1.0.1"
+    },
+    "tidal-web": {
+      "version": "1.0.3"
+    },
+    "ytmusic-web": {
+      "version": "1.0.1"
+    },
+    "zarz": {
+      "version": "1.0.0"
+    }
+  }
+}

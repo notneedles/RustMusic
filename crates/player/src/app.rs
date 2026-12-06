@@ -1241,7 +1241,7 @@ impl PlayerApp {
                 .raw
                 .dropped_files
                 .iter()
-                .filter_map(|file| Some(file.path().to_path_buf()))
+                .map(|file| file.path().to_path_buf())
                 .filter(|path| {
                     in_flacora
                         || path.extension().is_some_and(|extension| {

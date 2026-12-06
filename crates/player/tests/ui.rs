@@ -686,8 +686,14 @@ fn flacora_opens_all_its_sections_in_the_rustmusic_window() {
         app.flacora().app.loaded
     });
     for section in ["Downloads", "Catalog", "Library", "Extensions", "Settings"] {
-        button(&harness, section).click();
+        // The sidebar has a Settings button too; Flacora's tab comes after it.
+        harness
+            .query_all_by_role_and_label(Role::Button, section)
+            .last()
+            .unwrap()
+            .click();
         harness.run_ok();
+        assert_eq!(harness.state().page(), &Page::Flacora);
         assert_eq!(harness.state().flacora().section.label(), section);
     }
     harness.get_by_label("Use RustMusic's Music Folder");
@@ -708,7 +714,9 @@ fn flacora_works_before_choosing_a_music_folder() {
     wait_for(&mut harness, "Flacora's initial load", |app| {
         app.flacora().app.loaded
     });
-    harness.get_by_label("Paste Track or Collection Links…");
+    harness.get_by_label(
+        "Paste track or collection links. Flacora's installed extensions handle the rest.",
+    );
 }
 
 #[test]

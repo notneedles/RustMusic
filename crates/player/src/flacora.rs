@@ -43,7 +43,8 @@ impl Section {
         Self::Settings,
     ];
 
-    fn label(self) -> &'static str {
+    /// The section's name, as its tab shows it.
+    pub fn label(self) -> &'static str {
         match self {
             Self::Downloads => "Downloads",
             Self::Catalog => "Catalog",
@@ -399,7 +400,7 @@ impl PlayerApp {
     }
 
     fn flacora_play_files(&mut self) {
-        let paths: Vec<PathBuf> = self.flacora.play_files.drain(..).collect();
+        let paths: Vec<PathBuf> = std::mem::take(&mut self.flacora.play_files);
         for path in paths {
             match rustmusic_core::library::read_info(&path) {
                 Ok(info) => {
@@ -966,7 +967,7 @@ impl PlayerApp {
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 ui.heading(result.title);
-                if self.flacora.app.catalog.selected.len() > 0 {
+                if !self.flacora.app.catalog.selected.is_empty() {
                     if ui
                         .button(format!(
                             "To Downloads ({})",
@@ -1036,10 +1037,9 @@ impl PlayerApp {
                     if ui
                         .button(if selected { "Selected" } else { "Select" })
                         .clicked()
+                        && !self.flacora.app.catalog.selected.remove(&item.url)
                     {
-                        if !self.flacora.app.catalog.selected.remove(&item.url) {
-                            self.flacora.app.catalog.selected.insert(item.url.clone());
-                        }
+                        self.flacora.app.catalog.selected.insert(item.url.clone());
                     }
                     if ui.small_button("Quick Queue").clicked() {
                         self.flacora
@@ -1508,7 +1508,7 @@ impl PlayerApp {
             );
             group_hairline(ui, &palette);
             ui.horizontal_wrapped(|ui| {
-                ui.label("File Name");
+                let label = ui.label("File Name");
                 egui::ComboBox::from_id_salt("flacora-file-name")
                     .selected_text(self.flacora.app.settings.layout.filename.label())
                     .show_ui(ui, |ui| {
@@ -1526,10 +1526,12 @@ impl PlayerApp {
                                 });
                             }
                         }
-                    });
+                    })
+                    .response
+                    .labelled_by(label.id);
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label("Folder Organization");
+                let label = ui.label("Folder Organization");
                 egui::ComboBox::from_id_salt("flacora-folder-layout")
                     .selected_text(self.flacora.app.settings.layout.folders.label())
                     .show_ui(ui, |ui| {
@@ -1547,7 +1549,9 @@ impl PlayerApp {
                                 });
                             }
                         }
-                    });
+                    })
+                    .response
+                    .labelled_by(label.id);
             });
             if self.flacora.app.download_tag_writers().next().is_some() {
                 let mut auto_tag = self.flacora.app.settings.auto_tag;
@@ -1607,9 +1611,13 @@ impl PlayerApp {
         });
         settings_group(ui, &palette, "Queue and Helpers", |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label("Concurrent Downloads · 1–4");
+                let label = ui.label("Concurrent Downloads · 1–4");
                 let mut count = self.flacora.app.settings.max_concurrent_jobs.clamp(1, 4);
-                if ui.add(egui::Slider::new(&mut count, 1..=4)).changed() {
+                if ui
+                    .add(egui::Slider::new(&mut count, 1..=4))
+                    .labelled_by(label.id)
+                    .changed()
+                {
                     self.flacora.app.set_max_concurrent_jobs(count);
                 }
             });

@@ -368,6 +368,7 @@ impl PlayerApp {
     pub(crate) fn welcome(&mut self, ui: &mut Ui) {
         let palette = widgets::palette(ui);
         let mut choose = false;
+        let mut flacora = false;
         egui::CentralPanel::default()
             .frame(Frame::new().fill(palette.background))
             .show(ui, |ui| {
@@ -406,6 +407,13 @@ impl PlayerApp {
                     {
                         choose = true;
                     }
+                    // Flacora needs no music folder: it can be opened from here too.
+                    ui.add_space(10.0);
+                    if widgets::pill_button(ui, Some(Icon::Flacora), "Flacora", "Flacora", false)
+                        .clicked()
+                    {
+                        flacora = true;
+                    }
                     if let Some(message) = &self.welcome_message {
                         ui.add_space(18.0);
                         ui.label(RichText::new(message).color(palette.warning));
@@ -414,6 +422,8 @@ impl PlayerApp {
             });
         if choose {
             self.choose_folder();
+        } else if flacora {
+            self.open_root(Page::Flacora);
         }
     }
 

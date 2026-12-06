@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/core", "crates/server", "crates/player"]
+# Flacora's engine, kept in the repository with its own workspace and licence.
+exclude = ["vendor/flacora"]
 
 [workspace.package]
 version = "6.0.0"
@@ -21,7 +23,7 @@ directories = "6.0.0"
 dotenvy = "0.15.7"
 dunce = "1.0.5"
 eframe = "0.38.0"
-flacora = { path = "../Flacora", default-features = false }
+flacora = { path = "vendor/flacora", default-features = false }
 egui_kittest = "0.38.0"
 egui_system_font_provider = { version = "0.38.0", default-features = false }
 env_logger = "0.11.12"
