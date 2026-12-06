@@ -2,7 +2,8 @@
 //!
 //! Neither service needs a key or an account. Only artist, album and title text is sent.
 //!
-//! * One shared HTTP client with short timeouts and the User-Agent MusicBrainz asks for.
+//! * One shared HTTP client with short timeouts and the User-Agent MusicBrainz asks for, and a
+//!   copy of it that does not follow redirects, for asking whether a cover exists.
 //! * At most one MusicBrainz request per second for the whole program, enforced by one shared
 //!   [`RateLimiter`]. A request that would wait in its queue for more than [`MAX_QUEUE_WAIT`]
 //!   gives up instead. A 503 answer ("slow down") pauses the queue and is not retried.
@@ -35,6 +36,9 @@ pub const USER_AGENT: &str = concat!(
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 /// Time allowed for a whole request.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Time allowed for asking the Cover Art Archive whether a cover exists (its first answer,
+/// without following the redirect to the picture).
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Smallest interval between two MusicBrainz requests.
 pub const MUSICBRAINZ_INTERVAL: Duration = Duration::from_secs(1);
 /// Longest wait in the MusicBrainz queue before a request gives up.
@@ -548,6 +552,8 @@ pub fn slow_down_pause(headers: &HeaderMap) -> Duration {
 /// Client of MusicBrainz and the Cover Art Archive, shared by all workers.
 pub struct OnlineClient {
     http: reqwest::Client,
+    /// The same client without following redirects, for asking whether a cover exists.
+    probe: reqwest::Client,
     musicbrainz_url: Url,
     coverart_url: Url,
     limiter: RateLimiter,
@@ -567,8 +573,15 @@ impl OnlineClient {
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)
             .build()?;
+        let probe = reqwest::Client::builder()
+            .user_agent(USER_AGENT)
+            .connect_timeout(CONNECT_TIMEOUT)
+            .timeout(PROBE_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
         Ok(Self {
             http,
+            probe,
             musicbrainz_url,
             coverart_url,
             limiter: RateLimiter::new(MUSICBRAINZ_INTERVAL, MAX_QUEUE_WAIT),
@@ -678,7 +691,10 @@ impl OnlineClient {
         Ok(None)
     }
 
-    /// The address of the release group's front cover, if the archive has one.
+    /// The address of the release group's front cover, if the archive has one. The archive
+    /// answers a cover it has with a redirect to where the picture is stored; that answer is
+    /// enough, so the redirect is not followed (the storage is slow) and the archive's own
+    /// address is kept (where the picture is stored changes).
     async fn front_cover_url(&self, release_group: &str) -> Result<Option<String>, Unavailable> {
         const SERVICE: &str = "Cover Art Archive";
         if self.backoff.is_active() {
@@ -689,7 +705,7 @@ impl OnlineClient {
             &["release-group", release_group, COVER_SIZE],
         )?;
         let response = self
-            .http
+            .probe
             .head(url.clone())
             .send()
             .await
@@ -698,7 +714,15 @@ impl OnlineClient {
         if status == StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        if !status.is_success() {
+        let redirect = matches!(
+            status,
+            StatusCode::MOVED_PERMANENTLY
+                | StatusCode::FOUND
+                | StatusCode::SEE_OTHER
+                | StatusCode::TEMPORARY_REDIRECT
+                | StatusCode::PERMANENT_REDIRECT
+        );
+        if !status.is_success() && !redirect {
             log::warn!("{SERVICE} answered {status}");
             return Err(Unavailable);
         }
@@ -1335,11 +1359,7 @@ mod tests {
                     .mount(&server)
                     .await;
             }
-            Mock::given(method("HEAD"))
-                .and(path("/image.jpg"))
-                .respond_with(ResponseTemplate::new(200))
-                .mount(&server)
-                .await;
+            // The picture itself is not served: following the redirect would find nothing.
             Mock::given(method("HEAD"))
                 .respond_with(ResponseTemplate::new(404))
                 .mount(&server)
@@ -1450,6 +1470,66 @@ mod tests {
                 .filter(|(verb, _)| verb == "HEAD")
                 .count();
             assert_eq!(heads, MAX_COVER_TRIES);
+        }
+
+        #[tokio::test]
+        async fn the_archive_redirect_is_believed_without_being_followed() {
+            let storage = MockServer::start().await;
+            Mock::given(method("HEAD"))
+                .respond_with(ResponseTemplate::new(200))
+                .mount(&storage)
+                .await;
+            let server = server_with(groups(1, "Intense"), recordings(&[]), &[]).await;
+            Mock::given(method("HEAD"))
+                .and(path(format!(
+                    "/caa/release-group/{}/front-500",
+                    group_id(1)
+                )))
+                .respond_with(
+                    ResponseTemplate::new(307)
+                        .insert_header("location", format!("{}/1/image.jpg", storage.uri())),
+                )
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            let found = client(&server).try_cover_url(&QUERY).await.unwrap();
+            assert_eq!(
+                found,
+                Some(CoverAddress {
+                    url: url(&server, 1),
+                    found_by: FoundBy::Album
+                })
+            );
+            assert!(
+                storage.received_requests().await.unwrap().is_empty(),
+                "the storage is not asked"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_cover_check_answered_404_is_none_and_500_is_unavailable() {
+            for (status, expected) in [(404, Ok(None)), (500, Err(Unavailable))] {
+                let server = MockServer::start().await;
+                Mock::given(method("GET"))
+                    .and(path("/ws/2/release-group"))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(groups(1, "Intense")))
+                    .mount(&server)
+                    .await;
+                Mock::given(method("GET"))
+                    .and(path("/ws/2/recording"))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(recordings(&[])))
+                    .mount(&server)
+                    .await;
+                Mock::given(method("HEAD"))
+                    .respond_with(ResponseTemplate::new(status))
+                    .mount(&server)
+                    .await;
+                assert_eq!(
+                    client(&server).try_cover_url(&QUERY).await,
+                    expected,
+                    "{status}"
+                );
+            }
         }
 
         #[tokio::test]
