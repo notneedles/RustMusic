@@ -396,41 +396,6 @@ pub fn icon_button_scaled(
     response.on_hover_text(label)
 }
 
-/// A round button floating over the page, in the look of the floating player (its raised
-/// colour, outline and shadow), showing `icon`; named `label`, which is also its tooltip.
-pub fn floating_icon_button(ui: &mut Ui, icon: Icon, label: &str, size: f32) -> Response {
-    let palette = palette(ui);
-    let enabled = ui.is_enabled();
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
-    if ui.is_rect_visible(rect) {
-        let painter = ui.painter();
-        let radius = (size / 2.0) as u8;
-        paint_shadow(painter, rect, radius, 16, &palette);
-        let fill = palette.pill.gamma_multiply(crate::theme::PILL_OPACITY);
-        painter.circle_filled(rect.center(), size / 2.0, fill);
-        if response.hovered() {
-            painter.circle_filled(rect.center(), size / 2.0, palette.hover);
-        }
-        painter.circle_stroke(
-            rect.center(),
-            size / 2.0 - 0.5,
-            Stroke::new(1.0, palette.separator),
-        );
-        let colour = if !enabled {
-            palette.faint_text
-        } else if response.hovered() {
-            palette.text
-        } else {
-            palette.text.gamma_multiply(0.85)
-        };
-        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(size * 0.5));
-        paint_icon(painter, icon_rect, icon, colour);
-    }
-    hand_on_hover(&response);
-    response.on_hover_text(label)
-}
-
 /// A rounded pill button: the main action of a page (accent fill, `primary`) or a secondary
 /// one (raised fill, accent text). It shows `text` (and `icon`) and is named `label`.
 pub fn pill_button(

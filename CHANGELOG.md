@@ -8,14 +8,24 @@ versions without a changelog.
 
 ## [5.4.2] - 2026-12-06
 
-The Discord card is back to two lines under the header. The server, its routes and its answers
-are unchanged.
+A cleaner Discord card, album and artist pages without the strip at the top, and the mouse's
+back button. The server, its routes and its answers are unchanged.
+
+### Added
+
+- The mouse's back button goes back to the previous page, on every page (not while a menu is
+  open).
 
 ### Changed
 
 - The Discord card no longer shows the album's title as a third line under the artist. The
   text shown when someone points at the cover went with it, because Discord uses one field for
   both. The album's title is still used to find the cover.
+- Album and artist pages no longer have an empty strip at the top with a round back button
+  and a round rescan button: the cover or the picture starts at the top of the page, as far
+  from the top as from the side, and the album page keeps the wash of the cover's colour behind
+  it. Escape or the mouse's back button goes back; **Rescan** stays in Settings and on the
+  other pages.
 
 ## [5.4.1] - 2026-12-06
 

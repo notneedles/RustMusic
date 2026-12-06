@@ -145,7 +145,8 @@ not reported, when Linux's limit of watched folders is reached (very large libra
 is `fs.inotify.max_user_watches`), or when the system reports an error while watching.
 
 To use another folder, open **Settings** and click **Change folder…**. To check the folder at
-once, click the round arrow at the top right of the page (or **Rescan** in Settings).
+once, click the round arrow at the top right of the page (album and artist pages do not have
+it), or **Rescan** in Settings.
 
 Files that have a music extension but cannot be read (damaged, or not really in the format
 their name says) are left out. The sidebar then says, for example, "2 files could not be
@@ -211,8 +212,9 @@ Albums and artists are built from the tags of the files, the same way as in the 
 [How albums and artists are built](#how-albums-and-artists-are-built)). A track without an
 album tag is not in any album, but it is in the tracks table and on its artist's page.
 
-The back arrow at the top left (or Escape) goes back to the page you came from, for example
-from an album or artist page.
+To go back to the page you came from, press Escape or the mouse's back button. The other pages
+also have a back arrow at the top left; album and artist pages have nothing above the cover or
+the picture.
 
 ### Search
 
@@ -317,6 +319,7 @@ Shuffle is the first button on the left of the player, repeat the last of the pl
 | Enter | Play the selected track (not while a menu is open) |
 | Ctrl+F (Cmd+F on macOS) | Open the search page with its field ready for typing |
 | Escape | Close the open menu; otherwise go back to the previous page (also from the search field) |
+| Mouse back button | Go back to the previous page (not while a menu is open) |
 
 ### Media keys and the system's media controls
 

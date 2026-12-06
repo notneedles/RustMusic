@@ -65,6 +65,9 @@ const SIDEBAR_MARGIN_RIGHT: f32 = 12.0;
 const NAV_ROW_HEIGHT: f32 = 34.0;
 /// Space above the page title.
 const PAGE_TOP: i8 = 22;
+/// The space a detail page (an album, an artist) leaves above its cover or picture, inside
+/// the padding of its scroll area.
+const DETAIL_SPACE: i8 = 6;
 /// Widest the search page's field gets.
 const SEARCH_FIELD_MAX: f32 = 720.0;
 /// Height of the search page's field.
@@ -515,7 +518,7 @@ impl PlayerApp {
             .show(ui, |ui| {
                 self.page_margin = margin;
                 // A detail page (an album, an artist) scrolls as one piece from the top of the
-                // page area; its back and rescan buttons float over it. The other pages keep
+                // page area, with nothing above its cover or picture. The other pages keep
                 // their title row above their scroll area.
                 let detail = matches!(self.page, Page::Album(_) | Page::Artist(_));
                 let inner = ui.max_rect();
@@ -557,9 +560,6 @@ impl PlayerApp {
                     Page::Album(id) => self.album_page(ui, &library, &id),
                     Page::Artist(id) => self.artist_page(ui, &library, &id),
                 }
-                if detail {
-                    self.floating_page_buttons(ui, inner);
-                }
             });
         let area = self.page_area.unwrap_or(shown.response.rect);
         self.page_area = Some(area);
@@ -568,16 +568,15 @@ impl PlayerApp {
 
     /// How a page's scroll area reaches the edges of the page area: past the side margins (which
     /// become padding inside it, so its bar is at the edge of the page, clear of the rows), and
-    /// on a detail page also up to the top of the page area, with the title row's room as
-    /// padding (and no fade at the top, where nothing is above). Returns the reach, the padding
-    /// and whether it is a detail page.
+    /// on a detail page also up to the top of the page area (with no fade at the top, where
+    /// nothing is above). Returns the reach, the padding and whether it is a detail page.
     fn page_reach(&self) -> (Margin, Margin, bool) {
         let side = self.page_margin.round() as i8;
         let detail = matches!(self.page, Page::Album(_) | Page::Artist(_));
         let up = if detail { PAGE_TOP } else { 0 };
-        // The title row (48 points), the spacing after it (8) and the space under it (10), as on
-        // the other pages, so the unscrolled page starts where it did under the title row.
-        let padding_top = if detail { PAGE_TOP + 66 } else { 0 };
+        // The cover or picture of a detail page is as far below the top of the page area as it
+        // is in from its left side: the side margin, with the space the pages add before it.
+        let padding_top = if detail { side - DETAIL_SPACE } else { 0 };
         (
             Margin {
                 left: side,
@@ -593,46 +592,6 @@ impl PlayerApp {
             },
             detail,
         )
-    }
-
-    /// The back and rescan buttons of a detail page: round buttons floating over the page at
-    /// the top left and top right of `inner` (the page area inside its margins), where the
-    /// title row has them on the other pages, so they stay at hand while the page scrolls.
-    fn floating_page_buttons(&mut self, ui: &Ui, inner: Rect) {
-        let size = 34.0;
-        // Where the 48-point title row centres its 34-point buttons.
-        let top = inner.top() + (48.0 - size) / 2.0;
-        let mut back = false;
-        let mut rescan = false;
-        if !self.history.is_empty() {
-            egui::Area::new(Id::unique("floating-back"))
-                .order(egui::Order::Middle)
-                .fixed_pos(pos2(inner.left(), top))
-                .show(ui.ctx(), |ui| {
-                    back = widgets::floating_icon_button(ui, Icon::Back, "Back", size).clicked();
-                });
-        }
-        let scanning = self.loader.is_some();
-        egui::Area::new(Id::unique("floating-rescan"))
-            .order(egui::Order::Middle)
-            .fixed_pos(pos2(inner.right() - size, top))
-            .show(ui.ctx(), |ui| {
-                ui.add_enabled_ui(!scanning, |ui| {
-                    rescan = widgets::floating_icon_button(
-                        ui,
-                        Icon::Rescan,
-                        "Rescan the music folder",
-                        size,
-                    )
-                    .clicked();
-                });
-            });
-        if back {
-            self.back();
-        }
-        if rescan {
-            self.rescan();
-        }
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
@@ -1057,7 +1016,7 @@ impl PlayerApp {
                     if let Some(colour) = self.covers.colour(id) {
                         paint_header_gradient(ui, colour, self.page_margin, f32::from(reach.1.top));
                     }
-                    ui.add_space(6.0);
+                    ui.add_space(f32::from(DETAIL_SPACE));
                     header = self.album_header(ui, album);
                     ui.add_space(30.0);
                     // A hairline above the first row; each row draws the one under it.
@@ -1174,10 +1133,11 @@ impl PlayerApp {
                 0.0,
             )
         } else {
+            // The cover at the top (nothing above it on the page), the text centred beside it.
             let height = header.cover.max(text_height);
             (
                 height,
-                (height - header.cover) / 2.0,
+                0.0,
                 (height - text_height) / 2.0,
                 header.cover + layout::ALBUM_HEADER_GAP,
             )
@@ -1185,6 +1145,7 @@ impl PlayerApp {
         let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         let cover_rect =
             Rect::from_min_size(rect.min + vec2(0.0, cover_top), Vec2::splat(header.cover));
+        self.detail_picture = Some(cover_rect);
         let cover = self.covers.get(&album.id, || album_cover_request(album));
         widgets::paint_cover(ui, cover_rect, cover, CARD_RADIUS);
 
@@ -1810,9 +1771,10 @@ impl PlayerApp {
                 .auto_shrink([false, false])
                 .content_margin(margin)
                 .show(ui, |ui| {
-                    ui.add_space(6.0);
+                    ui.add_space(f32::from(DETAIL_SPACE));
                     ui.horizontal_top(|ui| {
                         let (rect, _) = ui.allocate_exact_size(Vec2::splat(168.0), Sense::hover());
+                        self.detail_picture = Some(rect);
                         self.paint_artist_picture(
                             ui,
                             rect,

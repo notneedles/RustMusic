@@ -250,7 +250,8 @@ fn albums_show_as_cards_and_open_an_album_page() {
     harness.get_by_label("Ambient · 2019");
     harness.get_by_label("5 tracks · 0 min");
     harness.get_by_role_and_label(Role::Link, "Aurora Fields");
-    button(&harness, "Back").click();
+    // The album page has no back button: Escape goes back.
+    harness.key_press(Key::Escape);
     harness.run_ok();
     assert_eq!(harness.state().page(), &Page::Albums);
 }
@@ -377,12 +378,11 @@ fn search_narrows_the_lists() {
             .is_none()
     );
 
-    // An album found opens its page; Back returns to the results.
+    // An album found opens its page; the mouse's back button returns to the results.
     button(&harness, "Northern Lights").click();
     harness.run_ok();
     assert!(matches!(harness.state().page(), Page::Album(_)));
-    button(&harness, "Back").click();
-    harness.run_ok();
+    press_mouse_back(&mut harness);
     assert_eq!(harness.state().page(), &Page::Search);
     harness.get_by_label("Albums (1)");
 
@@ -1634,8 +1634,40 @@ fn assert_scroll_reaches_the_edge(harness: &Harness<'_, PlayerApp>, row: &str, c
     );
 }
 
+/// Presses and releases the mouse's back button, on the thin edge left of the sidebar (where
+/// nothing is).
+fn press_mouse_back(harness: &mut Harness<'_, PlayerApp>) {
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: egui::pos2(3.0, 300.0),
+            button: egui::PointerButton::Extra1,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    harness.run_ok();
+}
+
+/// Checks that a detail page has nothing above its cover or picture: no back or rescan
+/// button, and the picture as far below the page area's top as it is in from its left side.
+fn assert_nothing_above_the_picture(harness: &Harness<'_, PlayerApp>, case: &str) {
+    for label in ["Back", "Rescan the music folder"] {
+        assert!(harness.query_by_label(label).is_none(), "{case}: {label}");
+    }
+    let area = harness.state().page_area().unwrap();
+    let picture = harness.state().detail_picture().unwrap();
+    let left = picture.left() - area.left();
+    let top = picture.top() - area.top();
+    assert!(same(top, left), "{case}: top {top}, left {left}");
+    let margin = rustmusic_player::layout::page_margin(area.width());
+    assert!(
+        (top - margin).abs() <= 1.0,
+        "{case}: top {top}, margin {margin}"
+    );
+}
+
 #[test]
-fn a_detail_page_scrolls_from_the_top_under_floating_buttons() {
+fn a_detail_page_scrolls_from_the_top_with_nothing_above_its_picture() {
     let (_fixture, mut harness, _log) = loaded_long();
     open_page(&mut harness, "Albums");
     button(&harness, fixture::LONG_ALBUM).scroll_to_me();
@@ -1645,6 +1677,7 @@ fn a_detail_page_scrolls_from_the_top_under_floating_buttons() {
     assert!(matches!(harness.state().page(), Page::Album(_)));
     for (size, queue) in [
         (egui::vec2(1280.0, 800.0), false),
+        (egui::vec2(1920.0, 1080.0), false),
         (egui::vec2(900.0, 600.0), false),
         (egui::vec2(1280.0, 800.0), true),
     ] {
@@ -1660,26 +1693,80 @@ fn a_detail_page_scrolls_from_the_top_under_floating_buttons() {
             "{case}: {scroll:?} {area:?}"
         );
         assert_scroll_reaches_the_edge(&harness, "Clocking In", &case);
+        assert_nothing_above_the_picture(&harness, &format!("album, {case}"));
     }
     harness.state_mut().set_queue_visible(false);
     harness.set_size(egui::vec2(1280.0, 800.0));
     harness.run_ok();
 
-    // Scrolling moves the content, not the floating back button.
-    let back = button(&harness, "Back").rect();
+    // Scrolling moves the content, cover included.
+    let cover = harness.state().detail_picture().unwrap();
     let first = button(&harness, "Clocking In").rect();
     button(&harness, "Morning, Finally").scroll_to_me();
     harness.run_ok();
-    let back_after = button(&harness, "Back").rect();
     let first_after = button(&harness, "Clocking In").rect();
-    assert_eq!(back, back_after);
     assert!(
         first_after.top() < first.top() - 50.0,
         "{first:?} {first_after:?}"
     );
-    assert_eq!(cursor_over(&mut harness, Role::Button, "Back"), HAND);
-    button(&harness, "Back").click();
+    if let Some(cover_after) = harness.state().detail_picture() {
+        assert!(cover_after.top() < cover.top(), "{cover:?} {cover_after:?}");
+    }
+    harness.key_press(Key::Escape);
     harness.run_ok();
+    assert_eq!(harness.state().page(), &Page::Albums);
+
+    // An artist page: the same, at a wide and a narrow size.
+    open_page(&mut harness, "Artists");
+    button(&harness, "Aurora Fields").click();
+    harness.run_ok();
+    assert!(matches!(harness.state().page(), Page::Artist(_)));
+    for size in [egui::vec2(1280.0, 800.0), egui::vec2(900.0, 600.0)] {
+        harness.set_size(size);
+        harness.run_ok();
+        assert_nothing_above_the_picture(&harness, &format!("artist, {size:?}"));
+    }
+    harness.set_size(egui::vec2(1280.0, 800.0));
+    harness.run_ok();
+    harness.key_press(Key::Escape);
+    harness.run_ok();
+    assert_eq!(harness.state().page(), &Page::Artists);
+}
+
+#[test]
+fn the_mouse_back_button_goes_back_but_not_while_a_menu_is_open() {
+    let (_fixture, mut harness, _log) = loaded();
+    // Nothing to go back to: nothing happens.
+    press_mouse_back(&mut harness);
+    assert_eq!(harness.state().page(), &Page::Home);
+    open_page(&mut harness, "Albums");
+    button(&harness, "Northern Lights").click();
+    harness.run_ok();
+    assert!(matches!(harness.state().page(), Page::Album(_)));
+    // An open menu keeps the page.
+    button(&harness, "More options for Glass Harbour").click();
+    harness.run_ok();
+    button(&harness, "Play Next");
+    press_mouse_back(&mut harness);
+    assert!(matches!(harness.state().page(), Page::Album(_)));
+    // Once the menu is closed, the button goes back.
+    if harness
+        .query_by_role_and_label(Role::Button, "Play Next")
+        .is_some()
+    {
+        harness.key_press(Key::Escape);
+        harness.run_ok();
+    }
+    assert!(matches!(harness.state().page(), Page::Album(_)));
+    press_mouse_back(&mut harness);
+    assert_eq!(harness.state().page(), &Page::Albums);
+    // It also works while the search field has the focus.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::F);
+    harness.run_ok();
+    harness.step();
+    assert_eq!(harness.state().page(), &Page::Search);
+    assert!(harness.get_by_role(Role::TextInput).is_focused());
+    press_mouse_back(&mut harness);
     assert_eq!(harness.state().page(), &Page::Albums);
 }
 

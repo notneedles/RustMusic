@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use eframe::egui::{self, Key, Modifiers, Popup, TextureHandle};
+use eframe::egui::{self, Key, Modifiers, PointerButton, Popup, TextureHandle};
 use rustmusic_core::grouping::SearchResult;
 use rustmusic_core::library::{TAG_CACHE_CAPACITY, TagCache};
 use rustmusic_core::models::{Album, Artist, Track};
@@ -360,6 +360,8 @@ pub struct PlayerApp {
     pub(crate) page_area: Option<egui::Rect>,
     pub(crate) page_margin: f32,
     pub(crate) page_scroll_rect: Option<egui::Rect>,
+    /// Where the album page's cover or the artist page's picture was in the last frame.
+    pub(crate) detail_picture: Option<egui::Rect>,
     /// The connection to Discord, when this run may use it.
     pub(crate) discord: Option<Presence>,
     /// The web addresses of the albums' covers for Discord.
@@ -473,6 +475,7 @@ impl PlayerApp {
             page_area: None,
             page_margin: 0.0,
             page_scroll_rect: None,
+            detail_picture: None,
             discord,
             discord_covers,
             discord_asked: None,
@@ -642,6 +645,12 @@ impl PlayerApp {
     /// Where the scroll area of the page was in the last frame, if the page has one.
     pub fn page_scroll_rect(&self) -> Option<egui::Rect> {
         self.page_scroll_rect
+    }
+
+    /// Where the album page's cover or the artist page's picture was in the last frame, on
+    /// those pages.
+    pub fn detail_picture(&self) -> Option<egui::Rect> {
+        self.detail_picture
     }
 
     /// Where the queue panel was drawn in the last frame, if it is open.
@@ -1334,9 +1343,10 @@ impl PlayerApp {
         }
         let typing = ctx.text_edit_focused();
         let has_selection = self.selection.is_some();
-        // An open menu keeps Escape (to close it) and Enter for itself.
+        // An open menu keeps Escape (to close it) and Enter for itself; the mouse's back button
+        // does nothing while one is open either.
         let menu_open = Popup::is_any_open(ctx);
-        let (space, find, enter, escape) = ctx.input_mut(|input| {
+        let (space, find, enter, escape, mouse_back) = ctx.input_mut(|input| {
             (
                 !typing && input.consume_key(Modifiers::NONE, Key::Space),
                 input.consume_key(Modifiers::COMMAND, Key::F),
@@ -1345,6 +1355,7 @@ impl PlayerApp {
                     && has_selection
                     && input.consume_key(Modifiers::NONE, Key::Enter),
                 !typing && !menu_open && input.consume_key(Modifiers::NONE, Key::Escape),
+                !menu_open && input.pointer.button_pressed(PointerButton::Extra1),
             )
         });
         if space {
@@ -1353,7 +1364,7 @@ impl PlayerApp {
         if find && self.library.is_some() {
             self.open_search(false);
         }
-        if escape {
+        if escape || mouse_back {
             self.back();
         }
         self.enter_pressed = enter;
@@ -1390,6 +1401,7 @@ impl PlayerApp {
         self.queue_rect = None;
         self.page_area = None;
         self.page_scroll_rect = None;
+        self.detail_picture = None;
         if self.library.is_none() && self.loader.is_none() {
             self.welcome(ui);
         } else {
