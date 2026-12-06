@@ -168,13 +168,11 @@ impl PlayerApp {
         }
     }
 
-    /// The middle of the player: the cover, title and artist of the playing track, with a thin
-    /// line along the bottom that shows the position and seeks when clicked or dragged.
+    /// The middle of the player, painted on the player itself: the cover, title and artist of
+    /// the playing track, with a thin line along the bottom that shows the position and seeks
+    /// when clicked or dragged.
     fn now_playing(&mut self, ui: &mut Ui, block: Rect) {
         let palette = widgets::palette(ui);
-        let block_radius = CornerRadius::same(10);
-        ui.painter()
-            .rect_filled(block, block_radius, palette.pill_block);
         let thumb = Rect::from_min_size(
             pos2(block.left() + 4.0, block.center().y - 18.0),
             Vec2::splat(36.0),
@@ -192,7 +190,7 @@ impl PlayerApp {
             ui.interact(block, Id::unique("now-playing"), Sense::hover())
                 .widget_info(|| WidgetInfo::labeled(Role::Label, true, message));
             let painter = ui.painter();
-            painter.rect_filled(thumb, CornerRadius::same(6), palette.placeholder);
+            painter.rect_filled(thumb, CornerRadius::same(6), palette.raised2);
             widgets::paint_icon(
                 painter,
                 Rect::from_center_size(thumb.center(), Vec2::splat(18.0)),
@@ -272,10 +270,7 @@ impl PlayerApp {
 
         let key = format!("track:{}", track.id);
         let cover = self.covers.get(&key, || track_cover_request(&track));
-        if response.hovered() {
-            ui.painter().rect_filled(block, block_radius, palette.hover);
-        }
-        widgets::paint_cover(ui, thumb, cover, 6);
+        widgets::paint_cover_on(ui, thumb, cover, 6, palette.raised2);
         let painter = ui.painter();
 
         // On hover of the line, the times take the end of the title row.

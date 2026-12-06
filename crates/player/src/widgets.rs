@@ -516,6 +516,12 @@ pub fn paint_side_panel(painter: &Painter, rect: Rect, edge_x: f32, palette: &Pa
 /// Paints a cover in `rect`: the image when it is ready, otherwise a placeholder with a note.
 /// Large covers get a soft shadow; every cover gets a one-pixel inner hairline.
 pub fn paint_cover(ui: &Ui, rect: Rect, cover: Cover, radius: u8) {
+    paint_cover_on(ui, rect, cover, radius, palette(ui).placeholder);
+}
+
+/// [`paint_cover`] with `placeholder` as the colour of the square shown while the cover is
+/// loading or missing (the floating player's is lighter than its ground).
+pub fn paint_cover_on(ui: &Ui, rect: Rect, cover: Cover, radius: u8, placeholder: Color32) {
     let palette = palette(ui);
     let painter = ui.painter();
     if rect.width() >= 100.0 {
@@ -528,7 +534,7 @@ pub fn paint_cover(ui: &Ui, rect: Rect, cover: Cover, radius: u8) {
                 .paint_at(ui, rect);
         }
         Cover::Loading | Cover::Missing => {
-            painter.rect_filled(rect, CornerRadius::same(radius), palette.placeholder);
+            painter.rect_filled(rect, CornerRadius::same(radius), placeholder);
             if cover == Cover::Missing {
                 let icon = Rect::from_center_size(rect.center(), rect.size() * 0.34);
                 paint_icon(painter, icon, Icon::Note, palette.faint_text);

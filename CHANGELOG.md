@@ -26,6 +26,8 @@ back button. The server, its routes and its answers are unchanged.
   from the top as from the side, and the album page keeps the wash of the cover's colour behind
   it. Escape or the mouse's back button goes back; **Rescan** stays in Settings and on the
   other pages.
+- The playing track in the middle of the floating player no longer sits on a lighter block:
+  its cover, title, artist and position line are drawn on the player itself.
 
 ## [5.4.1] - 2026-12-06
 

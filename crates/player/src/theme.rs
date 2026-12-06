@@ -48,8 +48,6 @@ pub struct Palette {
     pub shadow: Color32,
     /// The floating player (painted at [`PILL_OPACITY`] over the page).
     pub pill: Color32,
-    /// The middle of the floating player, around the playing track.
-    pub pill_block: Color32,
 }
 
 impl Palette {
@@ -71,7 +69,6 @@ impl Palette {
         warning: Color32::from_rgb(0xff, 0xb3, 0x40),
         shadow: Color32::from_black_alpha(160),
         pill: Color32::from_rgb(0x1e, 0x1e, 0x21),
-        pill_block: Color32::from_rgb(0x2a, 0x2a, 0x2d),
     };
 
     pub const LIGHT: Self = Self {
@@ -92,7 +89,6 @@ impl Palette {
         warning: Color32::from_rgb(0x9a, 0x52, 0x00),
         shadow: Color32::from_black_alpha(36),
         pill: Color32::from_rgb(0xf6, 0xf6, 0xf8),
-        pill_block: Color32::from_rgb(0xe8, 0xe8, 0xeb),
     };
 
     pub fn of(theme: Theme) -> Self {
@@ -365,8 +361,8 @@ mod tests {
             // Whatever scrolls under the player (black, white, a cover) shows through a little.
             let pills = [Color32::BLACK, Color32::WHITE]
                 .map(|under| over(palette.pill, PILL_OPACITY, under));
-            // The middle block is painted opaque on top of it.
-            for ground in pills.into_iter().chain([palette.pill_block]) {
+            // The playing track's text sits on the player itself.
+            for ground in pills {
                 assert!(
                     contrast(palette.text, ground) >= 7.0,
                     "{palette:?} {ground:?}"
@@ -384,6 +380,18 @@ mod tests {
             for ground in pills {
                 assert!(
                     contrast(palette.accent_text, ground) >= 3.0,
+                    "{palette:?} {ground:?}"
+                );
+            }
+            // The position line on the player: the part not yet played shows, the part played
+            // stands out; the square of a missing cover shows too.
+            for ground in pills {
+                let rail = fill_over(palette.text.gamma_multiply(0.14), ground);
+                let played = fill_over(palette.text.gamma_multiply(0.62), ground);
+                assert!(contrast(rail, ground) >= 1.25, "{palette:?} {ground:?}");
+                assert!(contrast(played, ground) >= 3.0, "{palette:?} {ground:?}");
+                assert!(
+                    contrast(palette.raised2, ground) >= 1.05,
                     "{palette:?} {ground:?}"
                 );
             }
