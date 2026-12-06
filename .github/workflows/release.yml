@@ -182,10 +182,11 @@ jobs:
           # ALSA headers for the player's audio crates; Xvfb, the X keyboard library and Mesa
           # (software Vulkan and OpenGL) to open the player's window without a screen; Noto
           # fonts for the right-to-left layout test; ImageMagick and desktop-file-utils for
-          # the AppImage's icons and .desktop file.
+          # the AppImage's icons and .desktop file. libxkbcommon-dev: Flacora's UI library
+          # (Rune) links the keyboard library.
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libasound2-dev pkg-config \
+            libasound2-dev libxkbcommon-dev pkg-config \
             xvfb libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri \
             fonts-noto-core imagemagick desktop-file-utils file
       - name: Show the system, its glibc and FUSE
@@ -664,9 +665,10 @@ jobs:
       - name: Install the system packages
         if: steps.latest.outputs.found == 'true' && runner.os == 'Linux'
         run: |
-          # ALSA for the player's audio crates (to build it, and to start the downloaded one).
+          # ALSA for the player's audio crates (to build it, and to start the downloaded one);
+          # libxkbcommon-dev because Flacora's UI library (Rune) links the keyboard library.
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
+          sudo apt-get install -y --no-install-recommends libasound2-dev libxkbcommon-dev pkg-config
       - name: Install Rust
         if: steps.latest.outputs.found == 'true'
         id: rust

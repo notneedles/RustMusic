@@ -33,9 +33,10 @@ jobs:
           # ALSA headers for the audio crates; Xvfb, Mesa (software Vulkan and OpenGL) and
           # the X keyboard library to open the player's window without a screen; Noto fonts for
           # the right-to-left layout test; D-Bus (dbus-run-session) for the media controls test.
+          # libxkbcommon-dev: Flacora's UI library (Rune) links the keyboard library.
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libasound2-dev pkg-config \
+            libasound2-dev libxkbcommon-dev pkg-config \
             xvfb libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri \
             fonts-noto-core dbus
       - name: Free disk space for the build cache
@@ -145,9 +146,10 @@ jobs:
         run: |
           # ALSA headers for the audio crates, Mesa's software Vulkan (lavapipe) to render
           # without a GPU, and fonts for the non-Latin names of the generated library.
+          # libxkbcommon-dev: Flacora's UI library (Rune) links the keyboard library.
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libasound2-dev pkg-config libvulkan1 mesa-vulkan-drivers \
+            libasound2-dev libxkbcommon-dev pkg-config libvulkan1 mesa-vulkan-drivers \
             fontconfig fonts-noto-core fonts-noto-cjk
       - name: Free disk space for the build cache
         run: |
