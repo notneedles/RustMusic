@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Usage: check-shipped-update.sh PLAYER
+# Usage: check-shipped-update.sh PLAYER [LINE]
+#
+# With LINE, the output must also hold that line (for example the AppImage's own line).
 #
 # Runs a copy of a shipped player with `--update` and RUSTMUSIC_UPDATE_API pointing at a closed
 # port on this machine. Published programs never read that variable (only builds with the
@@ -11,6 +13,7 @@
 set -euo pipefail
 
 player=$1
+expected=${2:-}
 work=$(mktemp -d)
 copy="$work/$(basename "$player")"
 cp "$player" "$copy"
@@ -24,6 +27,10 @@ echo "exit status: $status"
 
 if grep -q '127\.0\.0\.1' "$work/update.log"; then
   echo "::error::the shipped player used RUSTMUSIC_UPDATE_API: the test hooks are compiled in"
+  exit 1
+fi
+if [ -n "$expected" ] && ! grep -q -F -- "$expected" "$work/update.log"; then
+  echo "::error::the shipped player did not say \"$expected\""
   exit 1
 fi
 case "$status" in

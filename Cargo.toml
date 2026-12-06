@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/core", "crates/server", "crates/player"]
 
 [workspace.package]
-version = "5.4.3"
+version = "5.5.0"
 edition = "2024"
 rust-version = "1.100"
 authors = ["Needles"]
@@ -11,8 +11,8 @@ license = "MIT"
 repository = "https://github.com/notneedles/RustMusic"
 
 [workspace.dependencies]
-rustmusic-core = { path = "crates/core", version = "5.4.3" }
-rustmusic-server = { path = "crates/server", version = "5.4.3" }
+rustmusic-core = { path = "crates/core", version = "5.5.0" }
+rustmusic-server = { path = "crates/server", version = "5.5.0" }
 
 actix-cors = "0.7.2"
 actix-files = "0.7.6"

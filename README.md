@@ -9,25 +9,25 @@ a new version on GitHub a few seconds after it starts and installs it for the ne
 [Updates](#updates); it can be switched off). While a track plays, your Discord profile can
 show it, with its cover and the time played (see [Discord](#discord); on by default).
 
-For people who want an HTTP interface instead, the download also contains
-`rustmusic-server`, a small local server that serves the same music folder as JSON, images and
-audio.
+For people who want an HTTP interface instead, the same program also runs a small local
+server, `rustmusic --server`, that serves a music folder as JSON, images and audio.
 
 ![The home page of RustMusic in the dark theme: the albums added last, the newest tracks and the floating player](docs/screenshots/home.png)
 
 The albums in the screenshots are generated sample data: invented names with generated covers
 and sounds.
 
-| System                           | Download                                              |
-| -------------------------------- | ----------------------------------------------------- |
-| Windows 10 or 11, x86_64         | `rustmusic-<version>-x86_64-pc-windows-msvc.zip`      |
-| Linux, x86_64                    | `rustmusic-<version>-x86_64-unknown-linux-gnu.tar.gz` |
-| macOS 11 or later, Apple Silicon | `rustmusic-<version>-aarch64-apple-darwin.tar.gz`     |
+| System                                  | Download                                 |
+| --------------------------------------- | ---------------------------------------- |
+| Windows 10 or 11, x64                   | `RustMusic-<version>-windows-x64.exe`    |
+| Linux, x64 (Intel or AMD)               | `RustMusic-<version>-linux-x64.AppImage`   |
+| Linux, arm64                            | `RustMusic-<version>-linux-arm64.AppImage` |
+| macOS 11 or later, Apple Silicon        | `RustMusic-<version>-macos-arm64.dmg`    |
+| macOS 11 or later, Intel                | `RustMusic-<version>-macos-x64.dmg`      |
 
 The files are on the [releases page](https://github.com/notneedles/RustMusic/releases). Each
-archive holds both programs, this README, the licence, the changelog, `.env.example` (settings
-of the server) and the licence of the Inter font. `SHA256SUMS.txt` lists the checksums of the
-archives.
+is the whole program, with nothing to unpack or install, and nothing else is needed beside it.
+GitHub shows the SHA-256 checksum of each file on that page.
 
 ## Contents
 
@@ -49,22 +49,35 @@ archives.
 The programs are not signed with a paid certificate, so Windows and macOS warn you the first
 time you open them. The steps below say what to click.
 
+RustMusic updates itself in place (see [Updates](#updates)), so keep it in a folder that your
+own user can write to: your Downloads, Desktop or home folder, a folder of your own for
+programs, or the Applications folder on macOS.
+
+Players up to 5.4.2 cannot update themselves to 5.5.0 or later: they say that the new version
+is "not yet for this system". Download it by hand once as described here; it replaces the old
+folder (which you can delete, after closing the old player), and updates itself from then on.
+Your settings, the remembered queue and the covers are kept, since they are not stored next to
+the program.
+
 ### Windows
 
-1. Download `rustmusic-<version>-x86_64-pc-windows-msvc.zip`, right-click it and choose
-   **Extract All**.
-2. Open the extracted folder and double-click `rustmusic.exe`.
+1. Download `RustMusic-<version>-windows-x64.exe` and put it in a folder of your choice (it can
+   stay in Downloads).
+2. Double-click it.
 3. Windows may show "Windows protected your PC" (SmartScreen). Click **More info**, then
    **Run anyway**. This is only asked the first time.
 
 Nothing needs to be installed: the program needs no Visual C++ redistributable and no other
-download. To remove it, delete the folder (and the files listed in
+download. You can rename it (for example to `RustMusic.exe`); updates keep its name. To remove
+it, delete the file (and the files listed in
 [Where the player keeps its files](#where-the-player-keeps-its-files) if you want).
 
 ### macOS
 
-1. Download `rustmusic-<version>-aarch64-apple-darwin.tar.gz` and double-click it to unpack
-   it. You can move `RustMusic.app` to your Applications folder.
+1. Download `RustMusic-<version>-macos-arm64.dmg` for a Mac with Apple Silicon (M1 and later),
+   or `RustMusic-<version>-macos-x64.dmg` for a Mac with an Intel processor (Apple menu,
+   **About This Mac**, says which). Double-click it, and drag `RustMusic.app` onto the
+   Applications folder in the window that opens. Then eject the disk image.
 2. The first time, macOS refuses to open the app because it is not notarized by Apple:
    - On macOS 14 and earlier: right-click (or Control-click) `RustMusic.app`, choose **Open**,
      then **Open** again.
@@ -72,22 +85,35 @@ download. To remove it, delete the folder (and the files listed in
      **System Settings**, **Privacy & Security**, scroll down to the message about RustMusic
      and click **Open Anyway**, and confirm.
 
-   After that, it opens normally. In a terminal, `xattr -dr com.apple.quarantine RustMusic.app`
-   does the same.
+   After that, it opens normally. In a terminal, `xattr -dr com.apple.quarantine
+   /Applications/RustMusic.app` does the same.
 
-This build is for Macs with Apple Silicon (M1 and later). There is no build for Intel Macs.
+Open the app from the Applications folder (or another folder you moved it to), not from the
+disk image: an app started from the disk image cannot update itself.
 
 ### Linux
 
-1. Unpack the archive and start the player:
+1. Download the AppImage for your computer (`linux-x64` for Intel and AMD processors,
+   `linux-arm64` for ARM), make it executable and start it:
 
    ```sh
-   tar -xzf rustmusic-<version>-x86_64-unknown-linux-gnu.tar.gz
-   cd rustmusic-<version>-x86_64-unknown-linux-gnu
-   ./rustmusic
+   chmod +x RustMusic-<version>-linux-x64.AppImage
+   ./RustMusic-<version>-linux-x64.AppImage
    ```
 
-2. The player is built on Ubuntu 22.04 and needs glibc 2.35 or newer (Ubuntu 22.04,
+   Most file managers can also do it: open the file's properties, allow it to run as a
+   program, then double-click it.
+
+2. An AppImage mounts itself with FUSE. Most desktop distributions have it; if the AppImage
+   says that it cannot mount itself, install FUSE (`sudo apt install libfuse2` on Debian and
+   Ubuntu, `fuse` or `fuse3` elsewhere), or start it with `--appimage-extract-and-run`, which
+   unpacks it to a temporary folder instead:
+
+   ```sh
+   ./RustMusic-<version>-linux-x64.AppImage --appimage-extract-and-run
+   ```
+
+3. The player is built on Ubuntu 22.04 and needs glibc 2.35 or newer (Ubuntu 22.04,
    Debian 12, Fedora 36 and later, and other distributions of 2022 or later). It uses the
    libraries every desktop already has:
    - ALSA (`libasound.so.2`) for sound. PulseAudio and PipeWire systems provide it too.
@@ -105,8 +131,9 @@ This build is for Macs with Apple Silicon (M1 and later). There is no build for 
 
    (On Ubuntu 24.04 and later the sound package is called `libasound2t64`.)
 
-The archive has no menu entry: start `rustmusic` from a terminal or create a launcher
-yourself.
+The AppImage adds no menu entry by itself: start it from a file manager, a terminal or a
+launcher you create. It updates itself only when started
+as the AppImage file (directly or with `--appimage-extract-and-run`).
 
 ## Using the player
 
@@ -457,12 +484,14 @@ new version is a separate switch; see [Updates](#updates).)
 
 ## Updates
 
-RustMusic 5.3.0 and later keep themselves up to date. RustMusic 5.2.0 and earlier cannot do
-this: install 5.3.0 by hand once more, as described in [Download and run](#download-and-run).
+RustMusic 5.5.0 and later keep themselves up to date. Players up to 5.4.2 cannot update to
+5.5.0, because releases no longer have the archives they look for: they say that 5.5.0 is
+available but not yet for their system. Download 5.5.0 by hand once, as described in
+[Download and run](#download-and-run). RustMusic 5.2.0 and earlier never updated themselves.
 
 **What happens.** A few seconds after the player starts, while you can already use it, it
 asks GitHub once for the latest release of RustMusic. If that release is newer than the
-running player, the player downloads the archive for your system, checks it, and puts the new
+running player, the player downloads the file for your system, checks it, and puts the new
 program in place of the old one. Nothing restarts by itself: a small notice says
 "RustMusic 5.5.0 is installed." with **Restart now** and **Later**, and Settings says the same.
 **Restart now** closes the window as usual (the queue and the settings are saved) and starts
@@ -472,7 +501,7 @@ says that it could not look for a new version, and the player tries again at its
 
 **What is contacted.** Only GitHub: its API (`api.github.com`) for the description of the
 latest release, and GitHub's download host (`release-assets.githubusercontent.com`, where
-`api.github.com` sends downloads) for the files. GitHub sees your computer's IP address and the
+`api.github.com` sends downloads) for the file. GitHub sees your computer's IP address and the
 player's name and version (in the User-Agent, `RustMusic/<version>
 ( https://github.com/notneedles/RustMusic )`), as for any visit. No account, key or token is
 used, and nothing about your music or your computer is sent. The release is found by the
@@ -480,16 +509,26 @@ repository's number on GitHub, not by its name, so a renamed or moved repository
 and another repository that later takes the old name is never used.
 
 **How the download is checked.** A release counts only when it is published (not a draft or a
-pre-release) and its tag is a plain version number such as `5.5.0`. The archive must be the one
-made for your system (`rustmusic-<version>-<system>.zip` or `.tar.gz`), at most 200 MB, and
-exactly the size GitHub lists. Its SHA-256 checksum must be the one written for it in the
-release's own `SHA256SUMS.txt`, and the one GitHub shows for the file when it shows one. Only
-the player is taken out of the archive (on macOS, the whole `RustMusic.app`); an archive with
-anything unusual in it (links, paths that leave the archive, more than 500 MB) is refused. The
-new program must then answer `--version` with the new version before it replaces anything.
-The old program is renamed to `rustmusic.before-update` (`rustmusic.exe.before-update` on
-Windows, `<name>.app.before-update` on macOS) next to it, and removed at the next start. If
-anything fails, the running player stays as it was.
+pre-release) and its tag is a plain version number such as `5.5.0`. The file must be the one
+made for your system (`RustMusic-<version>-<system>.exe`, `.AppImage` or `.dmg`), at most
+200 MB, and exactly the size GitHub lists. Its SHA-256 checksum must be the one GitHub shows for
+the file; a file for which GitHub shows no SHA-256 checksum is not installed. The new program
+must then answer `--version` with the new version before it replaces anything:
+
+- On Windows, the downloaded file is the program.
+- On Linux, the downloaded file is an AppImage, and it replaces the AppImage the player was
+  started from. The player only takes that file when the AppImage really started it (the
+  `APPIMAGE` and `APPDIR` variables of the AppImage agree with where the player runs from, and
+  the file is a real AppImage). The new AppImage is checked unpacked, so the check does not
+  need FUSE.
+- On macOS, the downloaded file is a disk image. It is attached read-only and hidden (it
+  appears neither in the Finder nor on the desktop), `RustMusic.app` is copied out of it with
+  its signature (at most 500 MB), and it is detached again, whatever happened.
+
+The old program is renamed to `<name>.before-update` next to it (for example
+`RustMusic-5.5.0-linux-x64.AppImage.before-update`, `RustMusic.exe.before-update` on Windows,
+`RustMusic.app.before-update` on macOS), and removed at the next start. The new one takes the
+old one's name, whatever it was. If anything fails, the running player stays as it was.
 
 On Windows, the player then tells Windows that its program changed, so that the taskbar and
 Explorer show its new picture and name. A player pinned to the taskbar keeps the name its pin
@@ -508,11 +547,13 @@ never looks for a new version by itself. **Check now** in the same section still
 and installs it when you ask.
 
 **From a terminal.** `rustmusic --update` looks for a new version now, installs it, prints one
-line saying what happened and exits, without opening the window. Its exit status is 0 when the
+line saying what happened and exits, without opening the window (with the downloaded file, for
+example `./RustMusic-<version>-linux-x64.AppImage --update`). Its exit status is 0 when the
 player is up to date or was updated, 2 when GitHub could not be asked (offline, rate limit,
-server error), and 1 when a new version was found but could not be installed. (On Windows the
-player is a window program, so its output only shows when redirected, for example
-`rustmusic.exe --update > update.txt`.)
+server error), and 1 when a new version was found but could not be installed. On Windows the
+line shows in the console the program was started from (cmd or PowerShell do not wait for a
+window program: `start /wait RustMusic-<version>-windows-x64.exe --update` keeps it apart from
+the next prompt), or in a file when redirected.
 
 **When it cannot install by itself**, a small notice says "RustMusic 5.5.0 is available." with
 **Open the releases page**, which opens the
@@ -523,16 +564,16 @@ happens in these cases, and also when downloading or checking the new version fa
 - The player's folder cannot be written by your user, for example when it was put in a system
   folder by an administrator: "5.5.0 is available, but RustMusic cannot write to its folder."
   The player never asks for administrator rights.
-- On macOS, RustMusic was opened straight from the Downloads folder without being moved (macOS
-  then runs it from a temporary read-only copy): move `RustMusic.app` to the Applications
-  folder, open it from there, and press **Check now**.
-- The player was built for another system than the three published ones (for example built from
-  source for Linux on ARM): it only says that a new version exists.
+- On macOS, RustMusic was opened straight from the Downloads folder or from the disk image
+  without being moved (macOS then runs it from a temporary read-only copy): move
+  `RustMusic.app` to the Applications folder, open it from there, and press **Check now**.
+- On Linux, the player was not started from its AppImage (for example a program unpacked from
+  it, or built from source): "This copy of RustMusic does not update itself".
+- The player was built for another system than the five published ones: it only says that a
+  new version exists.
 
-Only the player is updated: `rustmusic-server`, the README and the other files in the folder
-are left as they are (download the new archive to update them). A player installed through a
-package manager, or started from a folder that belongs to another user, may need to be updated
-the same way it was installed.
+A player installed through a package manager, or started from a folder that belongs to another
+user, may need to be updated the same way it was installed.
 
 ## Discord
 
@@ -611,8 +652,8 @@ closed, for the queue and the window).
   the left like everything else.
 - The programs are not signed with a paid certificate or notarized: Windows SmartScreen and
   macOS Gatekeeper warn on the first start (see [Download and run](#download-and-run)).
-- There is no build for Intel Macs, for Linux on ARM or for Windows on ARM. You can build
-  those yourself (see [Build from source](#build-from-source)).
+- There is no build for Windows on ARM or for 32-bit systems. You can build those yourself
+  (see [Build from source](#build-from-source)); such a build only reports new versions.
 - One music folder at a time. Changes in a folder on a network share, or one that cannot be
   watched, show only after the next check (every 10 minutes), **Rescan** or the next start.
 - No playlists, no editing of tags and no equalizer. The sound device cannot be chosen: the
@@ -630,9 +671,9 @@ closed, for the queue and the window).
   count as new, and a tag edit that changes a file makes it new again.
 - The floating player is nearly opaque: what scrolls under it shows through only a little,
   without blur.
-- The Linux archive has no menu entry, and on Wayland the window may show a generic icon.
-- Automatic updates replace only the player, never `rustmusic-server`, and only in a folder
-  your user can write to (see [Updates](#updates)).
+- The Linux AppImage adds no menu entry, and on Wayland the window may show a generic icon.
+- Automatic updates work only in a folder your user can write to, and on Linux only for the
+  AppImage (see [Updates](#updates)).
 
 ## The server: rustmusic --server
 
@@ -653,7 +694,7 @@ No client is included: any program that can send HTTP requests can use it, for e
 `curl` or a web front end running on `http://localhost:3000` (the default CORS origin). The
 server answers the RustMusic icon as `/favicon.ico`.
 
-Up to 5.4.3, the releases shipped the server as a separate program, `rustmusic-server`. It is
+Up to 5.4.2, the releases shipped the server as a separate program, `rustmusic-server`. It is
 still in the repository for those who build from source (see
 [Build from source](#build-from-source)) and behaves exactly like `rustmusic --server`; scripts
 that started the downloaded `rustmusic-server` start `rustmusic --server` now.
@@ -721,7 +762,7 @@ All routes answer `GET` requests. Lists and errors are JSON with `snake_case` fi
 | Route      | Parameters                                   | Answer |
 | ---------- | -------------------------------------------- | ------ |
 | `/`        | none                                         | Welcome message and version. |
-| `/health`  | none                                         | `{"status": "ok", "version": "5.4.3", "online": true}` |
+| `/health`  | none                                         | `{"status": "ok", "version": "5.5.0", "online": true}` |
 | `/favicon.ico` | none                                     | The RustMusic icon (`image/x-icon`). |
 | `/tracks`  | `path`: folder                               | The tracks of the folder and the files that could not be read. |
 | `/albums`  | `path`: folder                               | The albums of the folder and the files that could not be read. |
@@ -742,10 +783,10 @@ curl http://127.0.0.1:8080/
 ```
 
 ```json
-{ "message": "Welcome to RustMusic 5.4.3", "version": "5.4.3" }
+{ "message": "Welcome to RustMusic 5.5.0", "version": "5.5.0" }
 ```
 
-`/health` answers `{"status": "ok", "version": "5.4.3", "online": true}`, where `online` says
+`/health` answers `{"status": "ok", "version": "5.5.0", "online": true}`, where `online` says
 whether the online extras are turned on. It never contacts anything.
 
 `/favicon.ico` answers the RustMusic icon, so a browser tab pointed at the server shows it. It
@@ -1036,7 +1077,7 @@ Two things can use the internet, and only when they are asked for: step 3 of `/c
 - **To whom.** Search requests go to the MusicBrainz web service (`musicbrainz.org`); cover
   images come from the Cover Art Archive (`coverartarchive.org`, which redirects to the
   Internet Archive where the images are stored). Neither needs a key or an account. Every
-  request carries the User-Agent `RustMusic/5.4.3 ( https://github.com/notneedles/RustMusic )`,
+  request carries the User-Agent `RustMusic/5.5.0 ( https://github.com/notneedles/RustMusic )`,
   as MusicBrainz asks.
 - **One request per second.** MusicBrainz asks every application to send at most one request
   per second, and blocks addresses that send more. The server sends at most one MusicBrainz
@@ -1151,11 +1192,14 @@ The tests need no internet access and no real music file:
   system's media panel is told what plays and the queue is saved.
 - `crates/player/tests/update.rs` runs a copy of the built player with `--update` against a
   fake GitHub (wiremock), whose releases hold a small stand-in for the new version
-  (`rustmusic-update-test-program`, which answers `rustmusic 9.9.9`): a newer release replaces
-  the copy; the same or an older version, drafts, pre-releases and other tags change nothing;
-  a wrong checksum or digest, a wrong size, a damaged archive or a program that gives the wrong
-  version are refused and leave the copy as it was; a rate limit, a server error or no server
-  give exit status 2; a folder that cannot be written is reported. The player only reads its
+  (`rustmusic-update-test-program`, which answers `rustmusic 9.9.9`), packed as each system's
+  release file: the program on Windows, an AppImage on Linux (the copy is told that it runs
+  from an AppImage), and a real disk image made with `hdiutil` on macOS. A newer release
+  replaces the copy; the same or an older version, drafts, pre-releases and other tags change
+  nothing; a wrong, missing or unreadable digest, a wrong size, a damaged file, a disk image
+  that cannot be opened or holds no app, an `APPIMAGE` that cannot be trusted, or a program
+  that gives the wrong version are refused and leave the copy as it was; a rate limit, a server
+  error or no server give exit status 2; a folder that cannot be written is reported. The player only reads its
   test variables (`RUSTMUSIC_UPDATE_API`, `RUSTMUSIC_UPDATE_PRETEND_VERSION`,
   `RUSTMUSIC_UPDATE_TOKEN`) when built with the `update-test-hooks` feature, which the
   published programs never are, so this test needs it:
@@ -1211,41 +1255,55 @@ GitHub Actions:
 
 - `.github/workflows/ci.yml` runs on Linux for every push and pull request: formatting,
   clippy (also with the `update-test-hooks` feature), the tests, the update test against a
-  fake GitHub, a check that the server pulls in no window, sound or update crate, the media
+  fake GitHub, the server's smoke test against `rustmusic --server` and `rustmusic-server`,
+  checks of `--server --help` and `--licences`, a check that the server pulls in no window,
+  sound or update crate, the media
   controls test on a private D-Bus session bus, and the player's self-test under Xvfb (with a
   session bus, so that its media controls are set up). A second job renders the screenshots and keeps them as the
   `screenshots` artifact.
-- `.github/workflows/release.yml` builds the release archives:
-  - Linux: the tests, the player built against glibc on Ubuntu 22.04 (the log shows the
-    glibc version and the libraries it links), `rustmusic-server` built statically for musl
-    (checked), the server's smoke test and the player's self-test under Xvfb (pointed at a D-Bus
-    session bus that does not exist, which checks that the player starts and works without
-    one).
-  - Windows: the tests, both programs built with the C runtime linked in (checked: neither
-    refers to `VCRUNTIME140.dll`), a check of the icon and version information of both, the
-    smoke test and the self-test.
-  - macOS on Apple Silicon: the tests, `RustMusic.app` (with `Info.plist`, an icon made from
-    `assets/icon-1024.png` with every size up to 1024 pixels, checked, and an ad-hoc
-    signature), the smoke test and the self-test of the bundled player.
+- `.github/workflows/release.yml` builds the five release files, each on its own runner:
+  - Windows x64 (`windows-latest`): the tests, the program built with the C runtime linked in
+    (checked: it does not refer to `VCRUNTIME140.dll`), a check that it carries one icon and
+    one version information, as "RustMusic", the server's smoke test, the self-test and
+    `--licences`.
+  - Linux x64 and arm64 (`ubuntu-22.04` and `ubuntu-22.04-arm`, so glibc 2.35): the tests, the
+    program, and the AppImage, assembled by hand (the program, `AppRun`, the `.desktop` file,
+    the icons and the licences, no library) and built by appimagetool with the type-2 runtime,
+    both from named releases and checked against their SHA-256 sums before use. The AppImage
+    is started normally (FUSE) and with `--appimage-extract-and-run`, its contents and its
+    lack of update information are checked, and it runs the server's smoke test, the
+    self-test under Xvfb (pointed at a D-Bus session bus that does not exist, which checks that
+    the player works without one) and `--update`, where it must see itself as an AppImage.
+  - macOS on Apple Silicon and on Intel (`macos-latest` and `macos-15-intel`): the tests,
+    `RustMusic.app` (with `Info.plist`, an icon made from `assets/icon-1024.png` with every size
+    up to 1024 pixels, checked, the licences, and an ad-hoc signature, verified), and the
+    compressed disk image with a link to Applications. The disk image is attached, its contents
+    checked, and the app copied out of it runs the self-test, the server's smoke test and
+    `--version`.
 
-  On each system the update test against a fake GitHub runs with the other tests (on Windows
-  it shows that a running `rustmusic.exe` is replaced), and the shipped player is run with
-  `--update` and `RUSTMUSIC_UPDATE_API` set to a closed local port: since published programs
-  ignore that variable, it must ask the real GitHub over HTTPS and say that it is up to date
-  (or, when the runner is rate-limited, that it could not check). A separate job, which the
-  publishing does not wait for, builds the player with the test feature on each system, tells
-  it that it is version 0.0.1 and lets it update a copy of itself (on macOS inside a made-up
-  `Check.app` bundle) from the latest real release, then checks that the copy now is that
-  release.
+  Each file is checked by `.github/scripts/check-package.sh` (its name, its kind, its size and
+  the version its program answers). On each system the update test against a fake GitHub runs
+  with the other tests (on Windows it shows that a running `rustmusic.exe` is replaced), and
+  then a copy of the same package built with the test feature, told that it is version 0.0.1,
+  updates itself through a small fake GitHub (`.github/scripts/fake-github.py`) to this run's
+  real file, and must then be byte for byte that file (on macOS, the installed app must equal
+  the one in the disk image). The shipped program is run with `--update` and
+  `RUSTMUSIC_UPDATE_API` set to a closed local port: since published programs ignore that
+  variable, it must ask the real GitHub over HTTPS and say that it is up to date (or, when the
+  runner is rate-limited, that it could not check). A separate job, which the publishing does
+  not wait for, builds the player with the test feature on each system, tells it that it is
+  version 0.0.1 and lets it update a copy of itself from the latest real release, then checks
+  that the copy now is that release; while the latest release has no file for a system, it
+  says so in a notice and ends there.
 
-  The smoke test starts `rustmusic-server` with no configuration except
+  The smoke test starts `rustmusic --server` with no configuration except
   `RUSTMUSIC_ONLINE=false` and a free port; it must answer `/health` with the right version,
-  refuse a foreign `Host` and list an empty folder. Each archive's contents are listed in the
-  log and checked. Pushing a tag that is exactly the workspace version (for example `5.4.3`)
-  also creates the GitHub release with the three archives, `SHA256SUMS.txt` and that version's
-  section of `CHANGELOG.md` as notes, or adds the files to the release if it already exists.
-  Starting the workflow by hand is a dry run that only keeps the archives as workflow
-  artifacts; it can build all systems, Linux only, Windows only, or Linux and Windows.
+  refuse a foreign `Host` and list an empty folder. Pushing a tag that is exactly the
+  workspace version (for example `5.5.0`) also creates the GitHub release with the five files
+  and that version's section of `CHANGELOG.md` as notes, or adds the files to the release if
+  it already exists. Starting the workflow by hand is a dry run that only keeps the files as
+  workflow artifacts; it can build all systems, Windows, Linux (both), macOS (both), or Linux
+  x64 and Windows.
 
 ## Licence and credits
 

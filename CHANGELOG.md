@@ -6,17 +6,55 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 uses version numbers of the form `MAJOR.MINOR.PATCH`. Versions before 3.0.0 were development
 versions without a changelog.
 
-## [5.4.3] - 2026-12-06
+## [5.5.0] - 2026-12-06
 
-The search field's magnifier and text sit together in the middle of the field. The server, its
-routes and its answers are unchanged.
+One file per system instead of archives, two more systems (Linux on arm64 and Macs with Intel
+processors), and the server inside the player's program (`rustmusic --server`). The search
+field's magnifier and text sit together in the middle of the field. The server's routes and
+answers are unchanged.
+
+Players up to 5.4.2 cannot update themselves to this version, because they look for the
+archives that releases no longer have: they say that 5.5.0 is available but not yet for their
+system. Download this version once by hand (see the README); from then on it updates itself
+again.
+
+### Added
+
+- Releases are one file per system, ready to start: `RustMusic-<version>-windows-x64.exe` (the
+  program), `RustMusic-<version>-linux-x64.AppImage` and `RustMusic-<version>-linux-arm64.AppImage`
+  (AppImages) and `RustMusic-<version>-macos-arm64.dmg` and `RustMusic-<version>-macos-x64.dmg`
+  (disk images holding `RustMusic.app`).
+- Builds for Linux on arm64 and for Macs with Intel processors.
+- `rustmusic --server` runs the HTTP server, exactly as `rustmusic-server` did: the same
+  settings, `.env` file, log and exit statuses. `rustmusic --server --help` lists the settings.
+  On Windows, the log shows in the console the server is started from, or in a console window
+  of its own when it is started from a shortcut; Ctrl+C or closing that console stops it.
+- `rustmusic --licences` prints the licences of RustMusic and of its interface font, and
+  **Licences** in the About group of the settings shows them. The macOS app also holds them in
+  `Contents/Resources`, and the AppImages in `usr/share/licenses/rustmusic`.
 
 ### Changed
 
+- Updates download the one file made for the system and check its exact size and GitHub's
+  SHA-256 digest of it; a file without a readable SHA-256 digest is not installed. On Linux,
+  the AppImage the player was started from is replaced (a Linux copy started any other way says
+  that a new version exists and does not update itself); on macOS, the app is copied out of the
+  disk image.
+- On Windows, `--version`, `--update`, `--licences` and `--help` print to the console they are
+  started from (before, their output only showed when redirected to a file).
 - The magnifier and the hint, or the text you type, sit side by side in the middle of the
   search field and stay centred as the text changes; a text too long for that starts from the
   left side as before. A click anywhere on the field, the magnifier included, puts the cursor
   in it.
+
+### Removed
+
+- The release archives (`.zip` and `.tar.gz`) and `SHA256SUMS.txt`: GitHub's digest of each
+  file takes the place of the sums file.
+- The separate `rustmusic-server` program in the releases; `rustmusic --server` replaces it.
+  It is still in the repository for those who build from source.
+- The README, the changelog, the licence files and `.env.example` beside the program: they are
+  in the repository, and the licences are built into the program.
 
 ### Fixed
 
@@ -600,7 +638,7 @@ albums and artists stay the ones of the 2.x versions, but several answers change
   (`RUSTMUSIC_HOST`) to serve other host names.
 - `GET /` returns a different welcome message and a `version` field.
 
-[5.4.3]: https://github.com/notneedles/RustMusic/releases/tag/5.4.3
+[5.5.0]: https://github.com/notneedles/RustMusic/releases/tag/5.5.0
 [5.4.2]: https://github.com/notneedles/RustMusic/releases/tag/5.4.2
 [5.4.1]: https://github.com/notneedles/RustMusic/releases/tag/5.4.1
 [5.4.0]: https://github.com/notneedles/RustMusic/releases/tag/5.4.0

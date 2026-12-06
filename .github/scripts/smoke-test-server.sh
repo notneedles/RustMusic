@@ -31,6 +31,9 @@ stop() {
   kill "$pid" 2>/dev/null || true
   if [ "${RUNNER_OS:-}" = "Windows" ]; then
     taskkill //F //IM "$(basename "$binary")" >/dev/null 2>&1 || true
+  else
+    # An AppImage starts the program as a child of its runtime: stop that one as well.
+    pkill -f -- "usr/bin/rustmusic $*" 2>/dev/null || true
   fi
   wait "$pid" 2>/dev/null || true
   echo "--- server log"
