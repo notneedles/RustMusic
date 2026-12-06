@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 uses version numbers of the form `MAJOR.MINOR.PATCH`. Versions before 3.0.0 were development
 versions without a changelog.
 
+## [5.4.3] - 2026-12-06
+
+The search field's magnifier and text sit together in the middle of the field. The server, its
+routes and its answers are unchanged.
+
+### Changed
+
+- The magnifier and the hint, or the text you type, sit side by side in the middle of the
+  search field and stay centred as the text changes; a text too long for that starts from the
+  left side as before. A click anywhere on the field, the magnifier included, puts the cursor
+  in it.
+
+### Fixed
+
+- The search field's hint sat about 2 points higher than the magnifier; it is now centred on
+  the field like the magnifier and the typed text.
+
 ## [5.4.2] - 2026-12-06
 
 A cleaner Discord card whose cover no longer goes missing, album and artist pages without the
@@ -583,6 +600,7 @@ albums and artists stay the ones of the 2.x versions, but several answers change
   (`RUSTMUSIC_HOST`) to serve other host names.
 - `GET /` returns a different welcome message and a `version` field.
 
+[5.4.3]: https://github.com/notneedles/RustMusic/releases/tag/5.4.3
 [5.4.2]: https://github.com/notneedles/RustMusic/releases/tag/5.4.2
 [5.4.1]: https://github.com/notneedles/RustMusic/releases/tag/5.4.1
 [5.4.0]: https://github.com/notneedles/RustMusic/releases/tag/5.4.0
