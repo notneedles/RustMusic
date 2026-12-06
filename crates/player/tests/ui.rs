@@ -466,12 +466,21 @@ fn the_magnifier_and_the_text_sit_together_in_the_middle_of_the_search_field() {
         (long.magnifier.left() - (long.field.left() + 16.0)).abs() <= 0.5,
         "{long:?}"
     );
-    assert!(
-        (long.text.left() - long.magnifier.right() - 10.0).abs() <= 0.5
-            || long.text.left() < long.magnifier.right() + 10.0,
-        "the text starts after the magnifier, or is scrolled under the field's edge: {long:?}"
-    );
     let edit = harness.get_by_role(Role::TextInput).rect();
+    // The text is wider than its area, and egui scrolls it to show the caret at its end: its
+    // start is hidden left of the area and its end is at the area's right side.
+    assert!(
+        long.text.width() > edit.width() + 100.0,
+        "the text is wider than its area: {edit:?} {long:?}"
+    );
+    assert!(
+        long.text.left() < edit.left() - 100.0,
+        "the text's start is scrolled out on the left: {edit:?} {long:?}"
+    );
+    assert!(
+        long.text.right() <= edit.right() + 1.0 && long.text.right() >= edit.right() - 12.0,
+        "the text's end is at the area's right side: {edit:?} {long:?}"
+    );
     assert!(
         (edit.left() - (long.magnifier.right() + 10.0)).abs() <= 0.5,
         "the text area starts one gap after the magnifier: {edit:?} {long:?}"

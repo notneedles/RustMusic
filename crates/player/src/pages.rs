@@ -2785,6 +2785,8 @@ pub struct SearchFieldGeometry {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn the_search_group_is_centred_while_it_fits() {
         // A field from 0 to 700 without a cross: a group of 300 goes in the middle.
@@ -2798,8 +2800,6 @@ mod tests {
         assert_eq!(search_group_left(0.0, 700.0, 44.0, 660.0), 16.0);
         assert_eq!(search_group_left(0.0, 700.0, 16.0, 2000.0), 16.0);
     }
-
-    use super::*;
 
     #[test]
     fn the_grid_fills_the_width_and_finds_visible_rows() {
