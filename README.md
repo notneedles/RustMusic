@@ -246,12 +246,12 @@ the picture.
 ### Search
 
 Click **Search** in the sidebar (or press Ctrl+F, Cmd+F on macOS) to open the search page:
-a large field at the top, ready for typing, with the magnifier and the text together in its
-middle (from its left side once the text is too long for that). As you type, the page shows the artists, albums
-and tracks that match, or says that nothing matches. Case is ignored, and any part of a title
-or name matches: tracks match on their title, artist, album or album artist. Up to 100
-matching tracks are shown. The cross at the end of the field empties it. The text stays when
-you open a result or another page, so Back (or **Search** again) shows the same results.
+a large field at the top, ready for typing, with the magnifier and the text at its left side.
+As you type, the page shows the artists, albums and tracks that match, or says that nothing
+matches. Case is ignored, and any part of a title or name matches: tracks match on their
+title, artist, album or album artist. Up to 100 matching tracks are shown. The cross at the
+end of the field empties it. The text stays when you open a result or another page, so Back
+(or **Search** again) shows the same results.
 
 ### Playing music
 
