@@ -730,26 +730,88 @@ fn unreadable_files_are_counted_quietly() {
     harness.get_by_label_contains("damaged download.mp3");
 }
 
-#[test]
-fn the_settings_show_the_licences_of_rustmusic_and_its_font() {
-    let (_fixture, mut harness, _log) = loaded();
-    open_page(&mut harness, "Settings");
+/// Opens the licences from the settings' About group.
+fn open_licences(harness: &mut Harness<'_, PlayerApp>) {
     harness
         .get_by_role_and_label(Role::Link, "Licences")
         .scroll_to_me();
     harness.run_ok();
+    harness
+        .get_by_role_and_label(Role::Link, "Licences")
+        .click();
+    harness.run_ok();
+    harness.step();
+    harness.run_ok();
+}
+
+#[test]
+fn the_settings_show_the_licences_of_rustmusic_and_its_font() {
+    let (_fixture, mut harness, _log) = loaded();
+    open_page(&mut harness, "Settings");
     assert!(
         harness
             .query_by_label_contains("SIL OPEN FONT LICENSE")
             .is_none()
     );
-    harness
-        .get_by_role_and_label(Role::Link, "Licences")
-        .click();
-    harness.run_ok();
+    assert_eq!(harness.state().licences_geometry(), None);
+    open_licences(&mut harness);
     harness.get_by_label("Inter, the interface font");
     harness.get_by_label_contains("Copyright (c) 2023-2026 Needles");
     harness.get_by_label_contains("SIL OPEN FONT LICENSE Version 1.1");
+
+    // In the middle of the player's window, about 640 points wide and 70% of its height.
+    let (licences, window) = harness.state().licences_geometry().unwrap();
+    assert!(
+        (licences.center().x - window.center().x).abs() <= 1.0
+            && (licences.center().y - window.center().y).abs() <= 1.0,
+        "centred: {licences:?} in {window:?}"
+    );
+    assert!(
+        (licences.width() - 640.0).abs() <= 4.0,
+        "640 wide: {licences:?}"
+    );
+    assert!(
+        (licences.height() - window.height() * 0.7).abs() <= 4.0,
+        "70% of the height: {licences:?} in {window:?}"
+    );
+
+    // Escape closes it, and only it: the settings stay open.
+    harness.key_press(Key::Escape);
+    harness.run_ok();
+    assert_eq!(harness.state().licences_geometry(), None);
+    assert!(
+        harness
+            .query_by_label("Inter, the interface font")
+            .is_none()
+    );
+    assert_eq!(harness.state().page(), &Page::Settings);
+
+    // The cross closes it.
+    open_licences(&mut harness);
+    assert!(harness.state().licences_geometry().is_some());
+    button(&harness, "Close the licences").click();
+    harness.run_ok();
+    assert_eq!(harness.state().licences_geometry(), None);
+
+    // A click outside it closes it, without reaching what is under the click.
+    open_licences(&mut harness);
+    let (licences, window) = harness.state().licences_geometry().unwrap();
+    click_at(
+        &mut harness,
+        egui::pos2(
+            licences.center().x,
+            (licences.bottom() + window.bottom()) / 2.0,
+        ),
+    );
+    harness.run_ok();
+    assert_eq!(harness.state().licences_geometry(), None);
+    assert_eq!(harness.state().page(), &Page::Settings);
+    // A click inside it does not.
+    open_licences(&mut harness);
+    let (licences, _) = harness.state().licences_geometry().unwrap();
+    click_at(&mut harness, licences.center());
+    harness.run_ok();
+    assert!(harness.state().licences_geometry().is_some());
 }
 
 #[test]

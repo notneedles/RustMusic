@@ -25,9 +25,9 @@ const TOOL_TIME_LIMIT: Duration = Duration::from_secs(180);
 /// Most bytes kept of what a tool says.
 const MAX_MESSAGE: u64 = 4096;
 
-/// Runs a tool (no shell), with nothing on its input, at most [`TOOL_TIME_LIMIT`]; an error
-/// with what it said on failure.
-fn run_tool(command: &mut Command, what: &str) -> Result<(), String> {
+/// Runs a tool (no shell), with nothing on its input, at most `time_limit`; an error with what
+/// it said on failure.
+fn run_tool(command: &mut Command, what: &str, time_limit: Duration) -> Result<(), String> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -43,7 +43,7 @@ fn run_tool(command: &mut Command, what: &str) -> Result<(), String> {
         }
         String::from_utf8_lossy(&bytes).trim().to_owned()
     });
-    let deadline = Instant::now() + TOOL_TIME_LIMIT;
+    let deadline = Instant::now() + time_limit;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -52,7 +52,7 @@ fn run_tool(command: &mut Command, what: &str) -> Result<(), String> {
                 let _ = child.wait();
                 return Err(format!(
                     "{what}: no answer within {} seconds",
-                    TOOL_TIME_LIMIT.as_secs()
+                    time_limit.as_secs()
                 ));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
@@ -75,10 +75,13 @@ struct Attached {
 }
 
 impl Attached {
-    fn attach(image: &Path, mount: &Path) -> Result<Self, String> {
+    /// Attaches `image` at the new folder `mount`, within `time_limit`. When attaching fails
+    /// or takes too long, the image may still have been attached: it is detached once, quietly,
+    /// and the mount folder is removed, before the error is returned.
+    fn attach(image: &Path, mount: &Path, time_limit: Duration) -> Result<Self, String> {
         fs::create_dir(mount)
             .map_err(|error| format!("cannot make the mount point of the disk image: {error}"))?;
-        run_tool(
+        let attached = run_tool(
             Command::new(HDIUTIL)
                 .arg("attach")
                 .arg("-readonly")
@@ -88,7 +91,17 @@ impl Attached {
                 .arg(mount)
                 .arg(image),
             "the disk image cannot be opened",
-        )?;
+            time_limit,
+        );
+        if let Err(error) = attached {
+            let _ = run_tool(
+                Command::new(HDIUTIL).arg("detach").arg("-force").arg(mount),
+                "the disk image cannot be detached",
+                TOOL_TIME_LIMIT,
+            );
+            let _ = fs::remove_dir(mount);
+            return Err(error);
+        }
         Ok(Self {
             mount: mount.to_path_buf(),
         })
@@ -104,7 +117,11 @@ impl Drop for Attached {
                 command.arg("-force");
             }
             command.arg(&self.mount);
-            run_tool(&mut command, "the disk image cannot be detached")
+            run_tool(
+                &mut command,
+                "the disk image cannot be detached",
+                TOOL_TIME_LIMIT,
+            )
         };
         if let Err(error) = detach(false).or_else(|_| detach(true)) {
             log::warn!("{error}");
@@ -155,7 +172,7 @@ pub fn copy_out(
     wanted: &Path,
     destination: &Path,
 ) -> Result<(), String> {
-    let attached = Attached::attach(image, mount)?;
+    let attached = Attached::attach(image, mount, TOOL_TIME_LIMIT)?;
     let source = attached.mount.join(wanted);
     let metadata = fs::symlink_metadata(&source).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
@@ -174,6 +191,7 @@ pub fn copy_out(
     run_tool(
         Command::new(DITTO).arg(&source).arg(destination),
         "the new version cannot be copied out of the disk image",
+        TOOL_TIME_LIMIT,
     )?;
     drop(attached);
     Ok(())
@@ -209,14 +227,80 @@ mod tests {
         } else {
             command.args(["-c", "echo broken >&2; exit 3"]);
         }
-        let error = run_tool(&mut command, "the test tool").unwrap_err();
+        let error = run_tool(&mut command, "the test tool", TOOL_TIME_LIMIT).unwrap_err();
         assert!(error.starts_with("the test tool ("), "{error}");
         assert!(error.contains("broken"), "{error}");
         let mut missing = Command::new("/nonexistent/rustmusic-tool");
         assert!(
-            run_tool(&mut missing, "a missing tool")
+            run_tool(&mut missing, "a missing tool", TOOL_TIME_LIMIT)
                 .unwrap_err()
                 .contains("cannot be started")
         );
+    }
+
+    /// Whether anything is attached at `mount`.
+    #[cfg(target_os = "macos")]
+    fn attached_at(mount: &Path) -> bool {
+        let info = Command::new(HDIUTIL).arg("info").output().unwrap();
+        String::from_utf8_lossy(&info.stdout).contains(&*mount.to_string_lossy())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_failed_or_late_attach_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let content = root.join("content");
+        fs::create_dir(&content).unwrap();
+        fs::write(content.join("file"), b"inside").unwrap();
+        let image = root.join("test.dmg");
+        let status = Command::new(HDIUTIL)
+            .args([
+                "create",
+                "-quiet",
+                "-volname",
+                "RustMusic",
+                "-fs",
+                "HFS+",
+                "-format",
+                "UDZO",
+            ])
+            .arg("-srcfolder")
+            .arg(&content)
+            .arg(&image)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        // No time at all: hdiutil is stopped; whatever it got to, nothing stays attached and
+        // the mount folder is gone.
+        let mount = root.join("mount-late");
+        let error = Attached::attach(&image, &mount, Duration::ZERO)
+            .err()
+            .unwrap();
+        assert!(error.contains("no answer within 0 seconds"), "{error}");
+        assert!(!mount.exists());
+        assert!(!attached_at(&mount));
+
+        // Not a disk image: refused, and the mount folder is gone.
+        let garbage = root.join("garbage.dmg");
+        fs::write(&garbage, b"not a disk image").unwrap();
+        let mount = root.join("mount-garbage");
+        let error = Attached::attach(&garbage, &mount, TOOL_TIME_LIMIT)
+            .err()
+            .unwrap();
+        assert!(
+            error.starts_with("the disk image cannot be opened"),
+            "{error}"
+        );
+        assert!(!mount.exists());
+
+        // A good one is attached, and detached when dropped.
+        let mount = root.join("mount-good");
+        let attached = Attached::attach(&image, &mount, TOOL_TIME_LIMIT).unwrap();
+        assert_eq!(fs::read(mount.join("file")).unwrap(), b"inside");
+        assert!(attached_at(&mount));
+        drop(attached);
+        assert!(!attached_at(&mount));
     }
 }

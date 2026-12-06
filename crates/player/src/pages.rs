@@ -69,6 +69,10 @@ const PAGE_TOP: i8 = 22;
 /// The space a detail page (an album, an artist) leaves above its cover or picture, inside
 /// the padding of its scroll area.
 const DETAIL_SPACE: i8 = 6;
+/// Width of the window with the licences.
+const LICENCES_WIDTH: f32 = 640.0;
+/// Height of the window with the licences, as a share of the player's window.
+const LICENCES_HEIGHT_SHARE: f32 = 0.7;
 /// Widest the search page's field gets.
 const SEARCH_FIELD_MAX: f32 = 720.0;
 /// The hint of the search field.
@@ -2405,45 +2409,80 @@ impl PlayerApp {
         self.show_skipped = open;
     }
 
-    /// The licences of RustMusic and of its font, over the page (from Licences in the
-    /// settings' About group).
-    pub(crate) fn licences_window(&mut self, ctx: &egui::Context) {
+    /// The licences of RustMusic and of its font (from Licences in the settings' About group):
+    /// a modal window of a fixed size in the middle of the player's window (`window`), about
+    /// 640 points wide and 70% of the window's height, whose text scrolls inside. Its cross,
+    /// Escape and a click outside it close it.
+    pub(crate) fn licences_window(&mut self, ctx: &egui::Context, window: Rect) {
         if !self.show_licences {
+            self.licences_rect = None;
             return;
         }
-        let mut open = true;
-        egui::Window::new("Licences")
-            .open(&mut open)
-            .collapsible(false)
-            .default_size(vec2(620.0, 420.0))
+        let margin: i8 = 18;
+        let inner = 2.0 * f32::from(margin);
+        let size = vec2(
+            LICENCES_WIDTH.min(window.width() - 48.0),
+            (window.height() * LICENCES_HEIGHT_SHARE).round(),
+        );
+        let frame = Frame::window(&ctx.global_style()).inner_margin(Margin::same(margin));
+        let mut close = false;
+        let modal = egui::Modal::new(Id::unique("licences"))
+            .frame(frame)
+            .backdrop_color(Color32::TRANSPARENT)
             .show(ctx, |ui| {
+                ui.set_width(size.x - inner);
+                ui.set_height(size.y - inner);
                 let palette = widgets::palette(ui);
-                ScrollArea::vertical().id_salt("licences").show(ui, |ui| {
-                    for (index, (heading, text)) in [
-                        (licences::PROJECT_HEADING, licences::PROJECT),
-                        (licences::FONT_HEADING, licences::FONT),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        if index > 0 {
-                            group_hairline(ui, &palette);
+                ui.horizontal(|ui| {
+                    widgets::section_heading(ui, "Licences", None);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::icon_button(
+                            ui,
+                            Icon::Close,
+                            "Close the licences",
+                            28.0,
+                            IconLook::Plain,
+                        )
+                        .clicked()
+                        {
+                            close = true;
                         }
-                        ui.label(RichText::new(heading).font(font(Weight::Semibold, 14.5)));
-                        ui.add_space(4.0);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(text.trim_end())
-                                    .size(12.5)
-                                    .color(palette.weak_text),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(6.0);
-                    }
+                    });
                 });
+                ui.add_space(8.0);
+                ScrollArea::vertical()
+                    .id_salt("licences")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for (index, (heading, text)) in [
+                            (licences::PROJECT_HEADING, licences::PROJECT),
+                            (licences::FONT_HEADING, licences::FONT),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            if index > 0 {
+                                group_hairline(ui, &palette);
+                            }
+                            ui.label(RichText::new(heading).font(font(Weight::Semibold, 14.5)));
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(text.trim_end())
+                                        .size(12.5)
+                                        .color(palette.weak_text),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(6.0);
+                        }
+                    });
             });
-        self.show_licences = open;
+        self.licences_rect = Some(modal.response.rect);
+        if close || modal.should_close() {
+            self.show_licences = false;
+            self.licences_rect = None;
+        }
     }
 
     /// The notice that a new version is installed, with Restart now and Later, just above the

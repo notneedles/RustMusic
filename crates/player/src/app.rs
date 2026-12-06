@@ -335,6 +335,10 @@ pub struct PlayerApp {
     pub(crate) show_skipped: bool,
     /// Whether the window with the licences is open.
     pub(crate) show_licences: bool,
+    /// Where the window with the licences was drawn in the last frame, while it is open.
+    pub(crate) licences_rect: Option<egui::Rect>,
+    /// The player's whole window in the last frame.
+    pub(crate) window_rect: Option<egui::Rect>,
     pub(crate) icon: Option<TextureHandle>,
     pub(crate) focus_search: bool,
     pub(crate) seek_drag: Option<f32>,
@@ -467,6 +471,8 @@ impl PlayerApp {
             show_queue: false,
             show_skipped: false,
             show_licences: false,
+            licences_rect: None,
+            window_rect: None,
             icon: load_icon(ctx),
             focus_search: false,
             seek_drag: None,
@@ -673,6 +679,12 @@ impl PlayerApp {
     /// The label of the player's link (artist or album) under the pointer in the last frame.
     pub fn hovered_player_link(&self) -> Option<&str> {
         self.hovered_player_link.as_deref()
+    }
+
+    /// Where the window with the licences was drawn in the last frame, while it is open, and
+    /// the player's whole window.
+    pub fn licences_geometry(&self) -> Option<(egui::Rect, egui::Rect)> {
+        self.licences_rect.zip(self.window_rect)
     }
 
     /// Where the search field, its magnifier and its text were drawn in the last frame, on the
@@ -1367,7 +1379,8 @@ impl PlayerApp {
         }
 
         self.enter_pressed = false;
-        if self.picker.is_some() {
+        // A modal window keeps the keys (Escape closes it).
+        if self.picker.is_some() || self.show_licences {
             return;
         }
         let typing = ctx.text_edit_focused();
@@ -1424,6 +1437,8 @@ impl PlayerApp {
     /// Draws one frame of the application into `ui` (the whole window), without the tick.
     fn paint(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        let window = ui.max_rect();
+        self.window_rect = Some(window);
         self.before_frame(&ctx);
 
         self.sidebar_rect = None;
@@ -1456,7 +1471,7 @@ impl PlayerApp {
             }
         }
         self.skipped_window(&ctx);
-        self.licences_window(&ctx);
+        self.licences_window(&ctx, window);
         self.notices_overlay(&ctx);
         self.after_frame();
     }

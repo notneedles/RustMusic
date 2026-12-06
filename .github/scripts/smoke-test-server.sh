@@ -42,8 +42,14 @@ stop() {
 trap stop EXIT
 
 url="http://127.0.0.1:$port"
-for _ in $(seq 1 30); do
+# Up to 90 seconds: a slow runner may take a while to start the program (an AppImage
+# unpacks itself first). A server that stopped is reported at once.
+for _ in $(seq 1 90); do
   if curl -fsS -o /dev/null "$url/health" 2>/dev/null; then break; fi
+  if ! kill -0 "$pid" 2>/dev/null; then
+    echo "::error::the server stopped before it answered"
+    exit 1
+  fi
   sleep 1
 done
 code=$(curl -sS -o health.json -w '%{http_code}' "$url/health")
