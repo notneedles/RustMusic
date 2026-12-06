@@ -510,6 +510,25 @@ fn a_click_anywhere_on_the_search_field_focuses_it_and_a_click_in_the_text_place
         click_at(&mut harness, pos);
         harness.run_ok();
         assert!(focused(&harness), "a click on {place} focuses the field");
+        // Typing afterwards lands in the field; then it is emptied for the next place.
+        harness.event(egui::Event::Text("q".to_owned()));
+        harness.run_ok();
+        assert_eq!(
+            harness.state().search_text(),
+            "q",
+            "typing after a click on {place}"
+        );
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        harness.key_press(Key::Backspace);
+        harness.run_ok();
+        harness.step();
+        harness.run_ok();
+        assert_eq!(harness.state().search_text(), "", "emptied after {place}");
+        assert_eq!(
+            harness.state().search_field_geometry().unwrap(),
+            geometry,
+            "the empty field is laid out as before"
+        );
     }
 
     // A click inside typed text places the caret there; typing inserts at that place.
@@ -529,6 +548,18 @@ fn a_click_anywhere_on_the_search_field_focuses_it_and_a_click_in_the_text_place
         !typed.starts_with('X') && !typed.ends_with('X'),
         "inserted inside the text, where it was clicked: {typed}"
     );
+
+    // With eight letters of one width, a click a quarter of a letter after the third one puts
+    // the caret exactly between the third and the fourth.
+    type_into_search(&mut harness, "mmmmmmmm");
+    let text = harness.state().search_field_geometry().unwrap().text;
+    let letter = text.width() / 8.0;
+    click_at(&mut harness, egui::pos2(text.left() + letter * 3.25, y));
+    harness.run_ok();
+    assert!(focused(&harness));
+    harness.event(egui::Event::Text("X".to_owned()));
+    harness.run_ok();
+    assert_eq!(harness.state().search_text(), "mmmXmmmmm");
 }
 
 #[test]
