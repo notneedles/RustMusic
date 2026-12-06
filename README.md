@@ -242,10 +242,12 @@ from under it.
 - On the left: shuffle, previous, play or pause, next, and repeat. Previous restarts the track
   when it has played for three seconds or more, and goes to the previous track before that.
 - In the middle: the cover, the title, and the artist and album of the track that plays, with
-  a thin line along the bottom that shows the position. Click the line to jump to that point,
-  or drag along it. While the pointer is on the line (or you drag it), the line gets thicker
-  and the elapsed and total times show at the end of the title line. The position can be
-  changed while a track plays or is paused, when its length is known.
+  a thin line along the bottom that shows the position. The artist's name opens the artist's
+  page and the album's title opens the album; the cover and the title open the album too.
+  Click the line to jump to that point, or drag along it. While the pointer is on the line (or
+  you drag it), the line gets thicker and the elapsed and total times show at the end of the
+  title line. The position can be changed while a track plays or is paused, when its length is
+  known.
 - On the right: mute, the volume line, and the button that shows or hides the queue.
 
 In a narrow window the player gets narrower too: the volume line is left out first (the mute

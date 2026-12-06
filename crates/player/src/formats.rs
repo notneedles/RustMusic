@@ -108,6 +108,14 @@ fn mirrored(c: char) -> char {
     }
 }
 
+/// Whether `text` reads right to left as a whole (its first letter with a direction is Hebrew,
+/// Arabic or another right-to-left script).
+pub fn reads_right_to_left(text: &str) -> bool {
+    unicode_bidi::ParagraphBidiInfo::new(text, None)
+        .paragraph_level
+        .is_rtl()
+}
+
 /// The text rearranged so that egui draws it in reading order.
 ///
 /// egui cuts a line into runs of one font, shapes each run (a Hebrew or Arabic run is shaped
@@ -172,6 +180,16 @@ mod tests {
         assert_eq!(visual_order("Sea Glass גלים"), "Sea Glass גלים");
         assert!(matches!(visual_order("Abba"), Cow::Borrowed("Abba")));
         assert_eq!(visual_order(""), "");
+    }
+
+    #[test]
+    fn the_direction_of_a_line_is_that_of_its_first_letter() {
+        assert!(reads_right_to_left("להקת הים — שירים מהים"));
+        assert!(reads_right_to_left("להקת הים — Sea Glass"));
+        assert!(reads_right_to_left("سمير نجم"));
+        assert!(!reads_right_to_left("Amira Haddad — ليالي القمر"));
+        assert!(!reads_right_to_left("PNL — Deux frères"));
+        assert!(!reads_right_to_left(""));
     }
 
     #[test]

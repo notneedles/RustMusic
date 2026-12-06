@@ -320,6 +320,43 @@ fn screenshots() {
     click(&mut harness, "Albums");
     settle(&mut harness, |app| app.page() == &Page::Albums);
     save(&mut harness, "33-albums-tall");
+
+    // An artist page at the three sizes.
+    for (size, name) in [
+        (NORMAL, "50-artist"),
+        (LARGE, "51-artist-1920"),
+        (SMALL, "52-artist-small"),
+    ] {
+        resize(&mut harness, size);
+        click(&mut harness, "Artists");
+        click(&mut harness, "Aurora Fields");
+        settle(&mut harness, |app| matches!(app.page(), Page::Artist(_)));
+        save(&mut harness, name);
+    }
+
+    // A right-to-left artist and album playing, then the pointer on the artist's link in the
+    // player (underlined).
+    resize(&mut harness, NORMAL);
+    click(&mut harness, "Albums");
+    harness
+        .get_by_role_and_label(Role::Button, "שירים מהים")
+        .scroll_to_me();
+    harness.run_ok();
+    click(&mut harness, "שירים מהים");
+    click(&mut harness, "Play album");
+    settle(&mut harness, |app| {
+        app.playback()
+            .current()
+            .is_some_and(|track| track.album.as_deref() == Some("שירים מהים"))
+    });
+    save(&mut harness, "53-player-right-to-left");
+    let link = harness
+        .get_by_role_and_label(Role::Link, "Artist: להקת הים")
+        .rect();
+    harness.hover_at(link.center());
+    harness.run_ok();
+    harness.run_ok();
+    save(&mut harness, "54-player-link-hover");
     drop(harness);
 
     // The top of an album's track list at twice the pixels, the first row current and

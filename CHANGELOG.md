@@ -28,6 +28,8 @@ back button. The server, its routes and its answers are unchanged.
   other pages.
 - The playing track in the middle of the floating player no longer sits on a lighter block:
   its cover, title, artist and position line are drawn on the player itself.
+- In the floating player, the artist and the album of the playing track are two links: the
+  artist opens the artist's page, the album opens the album.
 
 ## [5.4.1] - 2026-12-06
 

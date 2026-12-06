@@ -3,13 +3,13 @@
 use std::time::Duration;
 
 use eframe::egui::{
-    self, Align, CornerRadius, Frame, Id, Layout, Popup, Rect, RichText, Role, ScrollArea, Sense,
-    Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
+    self, Align, CornerRadius, Frame, Id, Layout, Popup, Pos2, Rect, RichText, Role, ScrollArea,
+    Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 use rustmusic_core::models::Track;
 
 use crate::app::{Page, PlayerApp};
-use crate::formats::{format_seconds, group_thousands};
+use crate::formats::{self, format_seconds, group_thousands};
 use crate::pages::track_cover_request;
 use crate::playback::Status;
 use crate::queue::RepeatMode;
@@ -40,6 +40,79 @@ const QUEUE_MARGIN: Vec2 = vec2(22.0, 26.0);
 const QUEUE_MARGIN_LEFT: f32 = 14.0;
 /// Height of a queue row.
 const QUEUE_ROW: f32 = 54.0;
+
+/// A piece of the second line of the playing track: a name, or the separator between them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Piece {
+    text: String,
+    /// The page it opens, when it is a link.
+    link: Option<Link>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Link {
+    page: Page,
+    /// Its name for screen readers.
+    label: String,
+    tooltip: &'static str,
+}
+
+/// The pieces of the second line, in reading order: the artist, the separator and the album,
+/// leaving out what the track does not have; a name is a link when its page is known.
+fn subtitle_pieces(
+    artist: &str,
+    artist_page: Option<Page>,
+    album: Option<&str>,
+    album_page: Option<Page>,
+) -> Vec<Piece> {
+    let artist = artist.trim();
+    let album = album.map(str::trim).filter(|album| !album.is_empty());
+    let mut pieces = Vec::new();
+    if !artist.is_empty() {
+        pieces.push(Piece {
+            text: artist.to_owned(),
+            link: artist_page.map(|page| Link {
+                page,
+                label: format!("Artist: {artist}"),
+                tooltip: "Show the artist",
+            }),
+        });
+    }
+    if let Some(album) = album {
+        if !pieces.is_empty() {
+            pieces.push(Piece {
+                text: " — ".to_owned(),
+                link: None,
+            });
+        }
+        pieces.push(Piece {
+            text: album.to_owned(),
+            link: album_page.map(|page| Link {
+                page,
+                label: format!("Album: {album}"),
+                tooltip: "Show the album",
+            }),
+        });
+    }
+    pieces
+}
+
+/// How two names needing `first` and `second` points share `room`: both whole when they fit;
+/// otherwise each gets what it needs up to half of the room, and the rest goes to the other.
+fn share_width(first: f32, second: f32, room: f32) -> (f32, f32) {
+    let room = room.max(2.0);
+    if first + second <= room {
+        return (first, second);
+    }
+    let half = room / 2.0;
+    if first <= half {
+        (first, room - first)
+    } else if second <= half {
+        (room - second, second)
+    } else {
+        (half, half)
+    }
+}
 
 impl PlayerApp {
     /// Draws the floating player centred at the bottom of `area` (the main area), over the
@@ -168,9 +241,9 @@ impl PlayerApp {
         }
     }
 
-    /// The middle of the player, painted on the player itself: the cover, title and artist of
-    /// the playing track, with a thin line along the bottom that shows the position and seeks
-    /// when clicked or dragged.
+    /// The middle of the player, painted on the player itself: the cover, title, artist and
+    /// album of the playing track, with a thin line along the bottom that shows the position
+    /// and seeks when clicked or dragged.
     fn now_playing(&mut self, ui: &mut Ui, block: Rect) {
         let palette = widgets::palette(ui);
         let thumb = Rect::from_min_size(
@@ -230,6 +303,38 @@ impl PlayerApp {
         let response = response.on_hover_text("Show the album");
         widgets::hand_on_hover(&response);
 
+        // The second line, with its links, before the seek line so that the seek line wins
+        // where they meet along the bottom.
+        let top = block.top() + 5.0;
+        let title_font = font(Weight::Medium, 13.5);
+        let title_height = widgets::one_line(
+            ui.painter(),
+            &track.title,
+            title_font.clone(),
+            palette.text,
+            text_width,
+        )
+        .size()
+        .y;
+        let subtitle_top = top + title_height + 1.0;
+        let mut link_page = None;
+        if self.playback.has_output() {
+            link_page = self.subtitle(ui, &track, pos2(text_left, subtitle_top), text_width);
+        } else {
+            let warning =
+                Rect::from_min_size(pos2(text_left, subtitle_top), vec2(text_width, 15.0));
+            ui.interact(warning, Id::unique("no-device"), Sense::hover())
+                .widget_info(|| WidgetInfo::labeled(Role::Label, true, "No audio device found"));
+            widgets::paint_line(
+                ui.painter(),
+                pos2(text_left, subtitle_top),
+                "No audio device found",
+                font(Weight::Regular, 12.0),
+                palette.warning,
+                text_width,
+            );
+        }
+
         let duration = self
             .playback
             .duration()
@@ -288,12 +393,11 @@ impl PlayerApp {
             )
         });
         let times_width = times.as_ref().map_or(0.0, |galley| galley.size().x + 10.0);
-        let top = block.top() + 5.0;
-        let title_height = widgets::paint_line(
+        widgets::paint_line(
             painter,
             pos2(text_left, top),
             &track.title,
-            font(Weight::Medium, 13.5),
+            title_font,
             palette.text,
             text_width - times_width,
         );
@@ -303,37 +407,6 @@ impl PlayerApp {
                 pos2(text_right - size.x, top + (title_height - size.y) / 2.0),
                 times,
                 palette.weak_text,
-            );
-        }
-        let subtitle_top = top + title_height + 1.0;
-        if self.playback.has_output() {
-            let mut subtitle = artist.clone();
-            if let Some(album) = track.album.as_deref().filter(|album| !album.is_empty()) {
-                if !subtitle.is_empty() {
-                    subtitle.push_str(" — ");
-                }
-                subtitle.push_str(album);
-            }
-            widgets::paint_line(
-                painter,
-                pos2(text_left, subtitle_top),
-                &subtitle,
-                font(Weight::Regular, 12.0),
-                palette.weak_text,
-                text_width,
-            );
-        } else {
-            let warning =
-                Rect::from_min_size(pos2(text_left, subtitle_top), vec2(text_width, 15.0));
-            ui.interact(warning, Id::unique("no-device"), Sense::hover())
-                .widget_info(|| WidgetInfo::labeled(Role::Label, true, "No audio device found"));
-            widgets::paint_line(
-                painter,
-                pos2(text_left, subtitle_top),
-                "No audio device found",
-                font(Weight::Regular, 12.0),
-                palette.warning,
-                text_width,
             );
         }
 
@@ -366,7 +439,9 @@ impl PlayerApp {
             let target = Duration::try_from_secs_f32(target.max(0.0)).unwrap_or_default();
             self.playback.seek(target);
         }
-        if response.clicked()
+        if let Some(page) = link_page {
+            self.open(page);
+        } else if response.clicked()
             && let Some(album) = self
                 .library
                 .as_ref()
@@ -375,6 +450,91 @@ impl PlayerApp {
         {
             self.open(Page::Album(album));
         }
+    }
+
+    /// Paints the second line of the playing track at `pos`, within `width`: the artist, a
+    /// separator and the album, each a link to its page when there is one. Returns the page of
+    /// the link clicked.
+    fn subtitle(&self, ui: &mut Ui, track: &Track, pos: Pos2, width: f32) -> Option<Page> {
+        let palette = widgets::palette(ui);
+        let library = self.library.as_ref();
+        let artist = track_artist(track);
+        let artist_page = library
+            .filter(|_| !artist.trim().is_empty())
+            .and_then(|library| library.artist_named(artist))
+            .map(|artist| Page::Artist(artist.id.clone()));
+        let album_page = library
+            .and_then(|library| library.album_of(track))
+            .map(|album| Page::Album(album.id.clone()));
+        let pieces = subtitle_pieces(artist, artist_page, track.album.as_deref(), album_page);
+        let line_font = font(Weight::Regular, 12.0);
+        let painter = ui.painter().clone();
+        let natural = |text: &str| {
+            widgets::one_line(
+                &painter,
+                text,
+                line_font.clone(),
+                palette.weak_text,
+                f32::INFINITY,
+            )
+            .size()
+            .x
+        };
+        // The names share the room left by the separator: each gets what it needs up to half
+        // of it, and what the other leaves.
+        let needs: Vec<f32> = pieces.iter().map(|piece| natural(&piece.text)).collect();
+        let mut widths = needs.clone();
+        if let [artist, separator, album] = needs.as_slice() {
+            let (first, second) = share_width(*artist, *album, width - separator);
+            widths = vec![first, *separator, second];
+        } else if let Some(only) = widths.first_mut() {
+            *only = only.min(width);
+        }
+        // A line that reads right to left starts with the artist on the right.
+        let joined: String = pieces.iter().map(|piece| piece.text.as_str()).collect();
+        let mut order: Vec<usize> = (0..pieces.len()).collect();
+        if formats::reads_right_to_left(&joined) {
+            order.reverse();
+        }
+        let mut x = pos.x;
+        let mut clicked = None;
+        for index in order {
+            let (Some(piece), Some(&room)) = (pieces.get(index), widths.get(index)) else {
+                continue;
+            };
+            let galley = widgets::one_line(
+                &painter,
+                &piece.text,
+                line_font.clone(),
+                palette.weak_text,
+                room,
+            );
+            let rect = Rect::from_min_size(pos2(x, pos.y), galley.size());
+            x = rect.right();
+            painter.galley(rect.min, galley, palette.weak_text);
+            let Some(link) = &piece.link else {
+                continue;
+            };
+            let response = ui.interact(
+                rect,
+                Id::unique(("now-playing-link", index)),
+                Sense::click(),
+            );
+            response.widget_info(|| WidgetInfo::labeled(Role::Link, true, &link.label));
+            widgets::hand_on_hover(&response);
+            if response.hovered() {
+                painter.hline(
+                    rect.x_range(),
+                    rect.bottom() - 1.5,
+                    Stroke::new(1.0, palette.weak_text),
+                );
+            }
+            let response = response.on_hover_text(link.tooltip);
+            if response.clicked() {
+                clicked = Some(link.page.clone());
+            }
+        }
+        clicked
     }
 
     /// Right to left: the queue button, the volume line (not when `compact`), mute (not when
@@ -787,4 +947,67 @@ fn paint_drop_line(ui: &Ui, origin: egui::Pos2, width: f32, from: usize, to: usi
         y,
         Stroke::new(2.0, palette.accent_text),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_second_line_links_what_has_a_page() {
+        let artist = Page::Artist("a".to_owned());
+        let album = Page::Album("b".to_owned());
+        let pieces = subtitle_pieces(
+            "PNL",
+            Some(artist.clone()),
+            Some("Deux frères"),
+            Some(album.clone()),
+        );
+        let texts: Vec<&str> = pieces.iter().map(|piece| piece.text.as_str()).collect();
+        assert_eq!(texts, ["PNL", " — ", "Deux frères"]);
+        let links: Vec<Option<(&Page, &str, &str)>> = pieces
+            .iter()
+            .map(|piece| {
+                piece
+                    .link
+                    .as_ref()
+                    .map(|link| (&link.page, link.label.as_str(), link.tooltip))
+            })
+            .collect();
+        assert_eq!(
+            links,
+            [
+                Some((&artist, "Artist: PNL", "Show the artist")),
+                None,
+                Some((&album, "Album: Deux frères", "Show the album")),
+            ]
+        );
+
+        // No album: the artist alone, without a separator.
+        let pieces = subtitle_pieces("PNL", Some(artist.clone()), None, None);
+        assert_eq!(pieces.len(), 1);
+        assert_eq!(pieces[0].text, "PNL");
+        let pieces = subtitle_pieces("PNL", Some(artist), Some("  "), None);
+        assert_eq!(pieces.len(), 1);
+
+        // No page known (no artist page, no album, library loading): plain text.
+        let pieces = subtitle_pieces("PNL", None, Some("Deux frères"), None);
+        assert_eq!(pieces.len(), 3);
+        assert!(pieces.iter().all(|piece| piece.link.is_none()));
+
+        // No artist: the album alone.
+        let pieces = subtitle_pieces("", None, Some("Deux frères"), Some(album));
+        assert_eq!(pieces.len(), 1);
+        assert!(pieces[0].link.is_some());
+    }
+
+    #[test]
+    fn two_names_share_the_room_without_pushing_each_other_out() {
+        assert_eq!(share_width(40.0, 50.0, 100.0), (40.0, 50.0));
+        // The short one keeps its width, the long one takes the rest.
+        assert_eq!(share_width(30.0, 200.0, 100.0), (30.0, 70.0));
+        assert_eq!(share_width(200.0, 30.0, 100.0), (70.0, 30.0));
+        // Both long: half each.
+        assert_eq!(share_width(150.0, 200.0, 100.0), (50.0, 50.0));
+    }
 }

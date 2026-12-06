@@ -720,6 +720,66 @@ fn the_more_menu_plays_next_and_adds_to_the_queue() {
 }
 
 #[test]
+fn the_artist_and_the_album_of_the_playing_track_are_links() {
+    let (_fixture, mut harness, log) = loaded();
+    open_page(&mut harness, "Albums");
+    button(&harness, "Northern Lights").click();
+    harness.run_ok();
+    button(&harness, "Play album").click();
+    harness.run_ok();
+    open_page(&mut harness, "Home");
+    let link = |harness: &Harness<'_, PlayerApp>, label: &str| {
+        harness.query_by_role_and_label(Role::Link, label).is_some()
+    };
+    assert!(link(&harness, "Artist: Aurora Fields"));
+    assert!(link(&harness, "Album: Northern Lights"));
+
+    // The artist opens the artist's page, and only that.
+    harness
+        .get_by_role_and_label(Role::Link, "Artist: Aurora Fields")
+        .click();
+    harness.run_ok();
+    let app = harness.state();
+    let Page::Artist(id) = app.page() else {
+        panic!("{:?}", app.page());
+    };
+    assert_eq!(
+        app.library_view().unwrap().artist(id).unwrap().name,
+        "Aurora Fields"
+    );
+
+    // The album opens the album's page.
+    harness
+        .get_by_role_and_label(Role::Link, "Album: Northern Lights")
+        .click();
+    harness.run_ok();
+    let app = harness.state();
+    let Page::Album(id) = app.page() else {
+        panic!("{:?}", app.page());
+    };
+    assert_eq!(
+        app.library_view().unwrap().album(id).unwrap().name,
+        "Northern Lights"
+    );
+    // The rest of the middle still opens the album.
+    button(&harness, "Now playing: Polar Night by Aurora Fields");
+
+    // A track without an album: the artist alone, no album link.
+    open_page(&mut harness, "Tracks");
+    button(&harness, "More options for Voice Memo").click();
+    harness.run_ok();
+    button(&harness, "Play").click();
+    harness.run_ok();
+    assert!(calls(&log).contains(&"start Voice Memo.wav".to_owned()));
+    button(&harness, "Now playing: Voice Memo by Lena Marlowe");
+    assert!(link(&harness, "Artist: Lena Marlowe"));
+    assert!(
+        harness.query_by_label_contains("Album: ").is_none(),
+        "no album link"
+    );
+}
+
+#[test]
 fn play_next_with_an_empty_queue_plays_at_once() {
     let (_fixture, mut harness, log) = loaded();
     open_page(&mut harness, "Tracks");
