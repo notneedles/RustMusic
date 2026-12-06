@@ -531,10 +531,11 @@ the same way it was installed.
 ## Discord
 
 While a track plays, RustMusic can show it on your Discord profile, as music players do:
-"Listening to RustMusic", with the album's cover, the title, the artist, the album's title, and
-a bar with the time played and the length of the track. The album's title also shows when
-someone points at the cover; a track without an album shows no third line. When you pause or
-stop, it disappears; a new track, a seek or playing again updates it within a few seconds.
+"Listening to RustMusic", with the album's cover, the title, the artist, and a bar with the
+time played and the length of the track. The album's title is not shown, and pointing at the
+cover shows no text: Discord would show that text as a third line under the artist too. When
+you pause or stop, it disappears; a new track, a seek or playing again updates it within a few
+seconds.
 
 **Who sees it.** The people who can see your activity on Discord, under Discord's own
 settings (in Discord: **User Settings**, **Activity Privacy**, "Share your detected activities
@@ -558,8 +559,8 @@ is remembered (a track or album without a cover there is asked about again after
 new track waits up to three seconds for its cover before Discord is told, so the logo does not
 flash. An album the Cover Art Archive does not have shows the RustMusic logo.
 
-**What leaves the computer.** The title, the artist, the album's title and the cover's address
-go only to the Discord program on your computer, which shows them on your profile. With online
+**What leaves the computer.** The title, the artist and the cover's address go only to the
+Discord program on your computer, which shows them on your profile. With online
 covers on and Discord switched on in RustMusic, only the artist with the album's title or the
 track's title goes to MusicBrainz, and the Cover Art Archive is asked whether a cover exists;
 nothing else is sent for this.
@@ -656,7 +657,7 @@ run the server must start `rustmusic-server` now (see [CHANGELOG.md](CHANGELOG.m
    .\rustmusic-server.exe      # Windows
    ```
 
-   It logs `RustMusic 5.4.1 listening on http://127.0.0.1:8080` and runs until you stop it
+   It logs `RustMusic 5.4.2 listening on http://127.0.0.1:8080` and runs until you stop it
    (Ctrl+C). That is all: no setting is required.
 3. Ask for the tracks of a music folder:
 
@@ -702,7 +703,7 @@ All routes answer `GET` requests. Lists and errors are JSON with `snake_case` fi
 | Route      | Parameters                                   | Answer |
 | ---------- | -------------------------------------------- | ------ |
 | `/`        | none                                         | Welcome message and version. |
-| `/health`  | none                                         | `{"status": "ok", "version": "5.4.1", "online": true}` |
+| `/health`  | none                                         | `{"status": "ok", "version": "5.4.2", "online": true}` |
 | `/favicon.ico` | none                                     | The RustMusic icon (`image/x-icon`). |
 | `/tracks`  | `path`: folder                               | The tracks of the folder and the files that could not be read. |
 | `/albums`  | `path`: folder                               | The albums of the folder and the files that could not be read. |
@@ -723,10 +724,10 @@ curl http://127.0.0.1:8080/
 ```
 
 ```json
-{ "message": "Welcome to RustMusic 5.4.1", "version": "5.4.1" }
+{ "message": "Welcome to RustMusic 5.4.2", "version": "5.4.2" }
 ```
 
-`/health` answers `{"status": "ok", "version": "5.4.1", "online": true}`, where `online` says
+`/health` answers `{"status": "ok", "version": "5.4.2", "online": true}`, where `online` says
 whether the online extras are turned on. It never contacts anything.
 
 `/favicon.ico` answers the RustMusic icon, so a browser tab pointed at the server shows it. It
@@ -1017,7 +1018,7 @@ Two things can use the internet, and only when they are asked for: step 3 of `/c
 - **To whom.** Search requests go to the MusicBrainz web service (`musicbrainz.org`); cover
   images come from the Cover Art Archive (`coverartarchive.org`, which redirects to the
   Internet Archive where the images are stored). Neither needs a key or an account. Every
-  request carries the User-Agent `RustMusic/5.4.1 ( https://github.com/notneedles/RustMusic )`,
+  request carries the User-Agent `RustMusic/5.4.2 ( https://github.com/notneedles/RustMusic )`,
   as MusicBrainz asks.
 - **One request per second.** MusicBrainz asks every application to send at most one request
   per second, and blocks addresses that send more. The server sends at most one MusicBrainz
@@ -1220,7 +1221,7 @@ GitHub Actions:
   The smoke test starts `rustmusic-server` with no configuration except
   `RUSTMUSIC_ONLINE=false` and a free port; it must answer `/health` with the right version,
   refuse a foreign `Host` and list an empty folder. Each archive's contents are listed in the
-  log and checked. Pushing a tag that is exactly the workspace version (for example `5.4.1`)
+  log and checked. Pushing a tag that is exactly the workspace version (for example `5.4.2`)
   also creates the GitHub release with the three archives, `SHA256SUMS.txt` and that version's
   section of `CHANGELOG.md` as notes, or adds the files to the release if it already exists.
   Starting the workflow by hand is a dry run that only keeps the archives as workflow
