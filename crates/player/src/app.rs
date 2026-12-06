@@ -362,6 +362,10 @@ pub struct PlayerApp {
     pub(crate) page_scroll_rect: Option<egui::Rect>,
     /// Where the album page's cover or the artist page's picture was in the last frame.
     pub(crate) detail_picture: Option<egui::Rect>,
+    /// Whether the player's seek line was under the pointer (or dragged) in the last frame,
+    /// and the label of the player's link under the pointer.
+    pub(crate) seek_line_active: bool,
+    pub(crate) hovered_player_link: Option<String>,
     /// The connection to Discord, when this run may use it.
     pub(crate) discord: Option<Presence>,
     /// The web addresses of the albums' covers for Discord.
@@ -476,6 +480,8 @@ impl PlayerApp {
             page_margin: 0.0,
             page_scroll_rect: None,
             detail_picture: None,
+            seek_line_active: false,
+            hovered_player_link: None,
             discord,
             discord_covers,
             discord_asked: None,
@@ -651,6 +657,16 @@ impl PlayerApp {
     /// those pages.
     pub fn detail_picture(&self) -> Option<egui::Rect> {
         self.detail_picture
+    }
+
+    /// Whether the player's seek line was under the pointer (or dragged) in the last frame.
+    pub fn seek_line_active(&self) -> bool {
+        self.seek_line_active
+    }
+
+    /// The label of the player's link (artist or album) under the pointer in the last frame.
+    pub fn hovered_player_link(&self) -> Option<&str> {
+        self.hovered_player_link.as_deref()
     }
 
     /// Where the queue panel was drawn in the last frame, if it is open.

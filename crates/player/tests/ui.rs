@@ -779,6 +779,94 @@ fn the_artist_and_the_album_of_the_playing_track_are_links() {
     );
 }
 
+/// Presses and releases the main mouse button at `pos`, without moving between the two.
+fn click_at(harness: &mut Harness<'_, PlayerApp>, pos: egui::Pos2) {
+    harness.hover_at(pos);
+    harness.step();
+    harness.drag_at(pos);
+    harness.step();
+    harness.drop_at(pos);
+    harness.run_ok();
+}
+
+#[test]
+fn the_names_in_the_player_win_over_the_seek_line_over_their_whole_height() {
+    let (_fixture, mut harness, log) = loaded();
+    play_northern_lights(&mut harness);
+    open_page(&mut harness, "Home");
+    calls(&log);
+    let link = |harness: &Harness<'_, PlayerApp>, label: &str| {
+        harness.get_by_role_and_label(Role::Link, label).rect()
+    };
+    let seek = harness.get_by_role_and_label(Role::Slider, "Seek").rect();
+    // The line is drawn 5.5 points above the bottom of its hit area.
+    let line_y = seek.bottom() - 5.5;
+    let artist = link(&harness, "Artist: Aurora Fields");
+    let low = egui::pos2(artist.center().x, artist.bottom() - 1.0);
+    assert!(
+        seek.contains(low),
+        "the lower part of the name is in the seek line's area"
+    );
+    let position = harness.state().playback().position();
+
+    // The lower part of the artist's name: the link's hover, not the seek line's.
+    assert_eq!(cursor_at(&mut harness, low), HAND);
+    assert_eq!(
+        harness.state().hovered_player_link(),
+        Some("Artist: Aurora Fields")
+    );
+    assert!(!harness.state().seek_line_active());
+    // A click there opens the artist's page and does not seek.
+    click_at(&mut harness, low);
+    let app = harness.state();
+    let Page::Artist(id) = app.page() else {
+        panic!("{:?}", app.page());
+    };
+    assert_eq!(
+        app.library_view().unwrap().artist(id).unwrap().name,
+        "Aurora Fields"
+    );
+    assert!(calls(&log).iter().all(|call| !call.starts_with("seek")));
+    assert_eq!(harness.state().playback().position(), position);
+
+    // The same for the album's name.
+    let album = link(&harness, "Album: Northern Lights");
+    let low = egui::pos2(album.center().x, album.bottom() - 1.0);
+    assert!(seek.contains(low));
+    assert_eq!(cursor_at(&mut harness, low), HAND);
+    assert_eq!(
+        harness.state().hovered_player_link(),
+        Some("Album: Northern Lights")
+    );
+    assert!(!harness.state().seek_line_active());
+    click_at(&mut harness, low);
+    let app = harness.state();
+    let Page::Album(id) = app.page() else {
+        panic!("{:?}", app.page());
+    };
+    assert_eq!(
+        app.library_view().unwrap().album(id).unwrap().name,
+        "Northern Lights"
+    );
+    assert!(calls(&log).iter().all(|call| !call.starts_with("seek")));
+    assert_eq!(harness.state().playback().position(), position);
+
+    // The line itself, under the artist's name, still seeks and opens nothing.
+    open_page(&mut harness, "Home");
+    let artist = link(&harness, "Artist: Aurora Fields");
+    let on_line = egui::pos2(artist.center().x, line_y);
+    assert!(!artist.contains(on_line) && seek.contains(on_line));
+    assert_eq!(cursor_at(&mut harness, on_line), HAND);
+    assert!(harness.state().seek_line_active());
+    assert_eq!(harness.state().hovered_player_link(), None);
+    click_at(&mut harness, on_line);
+    assert_eq!(harness.state().page(), &Page::Home);
+    assert!(
+        calls(&log).iter().any(|call| call.starts_with("seek")),
+        "the click on the line seeks"
+    );
+}
+
 #[test]
 fn play_next_with_an_empty_queue_plays_at_once() {
     let (_fixture, mut harness, log) = loaded();

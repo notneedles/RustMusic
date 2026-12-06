@@ -97,6 +97,17 @@ fn subtitle_pieces(
     pieces
 }
 
+/// What the links of the second line did in a frame.
+#[derive(Debug, Default)]
+struct Links {
+    /// Where their texts are.
+    rects: Vec<Rect>,
+    /// The label of the one under the pointer.
+    hovered: Option<String>,
+    /// The page of the one clicked.
+    clicked: Option<Page>,
+}
+
 /// How two names needing `first` and `second` points share `room`: both whole when they fit;
 /// otherwise each gets what it needs up to half of the room, and the rest goes to the other.
 fn share_width(first: f32, second: f32, room: f32) -> (f32, f32) {
@@ -246,6 +257,8 @@ impl PlayerApp {
     /// and seeks when clicked or dragged.
     fn now_playing(&mut self, ui: &mut Ui, block: Rect) {
         let palette = widgets::palette(ui);
+        self.seek_line_active = false;
+        self.hovered_player_link = None;
         let thumb = Rect::from_min_size(
             pos2(block.left() + 4.0, block.center().y - 18.0),
             Vec2::splat(36.0),
@@ -303,8 +316,8 @@ impl PlayerApp {
         let response = response.on_hover_text("Show the album");
         widgets::hand_on_hover(&response);
 
-        // The second line, with its links, before the seek line so that the seek line wins
-        // where they meet along the bottom.
+        // The second line, with its links. Where a name's text and the seek line's hit area
+        // meet, the name wins (see below).
         let top = block.top() + 5.0;
         let title_font = font(Weight::Medium, 13.5);
         let title_height = widgets::one_line(
@@ -317,9 +330,9 @@ impl PlayerApp {
         .size()
         .y;
         let subtitle_top = top + title_height + 1.0;
-        let mut link_page = None;
+        let mut links = Links::default();
         if self.playback.has_output() {
-            link_page = self.subtitle(ui, &track, pos2(text_left, subtitle_top), text_width);
+            links = self.subtitle(ui, &track, pos2(text_left, subtitle_top), text_width);
         } else {
             let warning =
                 Rect::from_min_size(pos2(text_left, subtitle_top), vec2(text_width, 15.0));
@@ -341,19 +354,29 @@ impl PlayerApp {
             .map_or(0.0, |duration| duration.as_secs_f32());
         let position = self.playback.position().as_secs_f32().min(duration);
         let can_seek = duration > 0.0 && self.playback.status() != Status::Stopped;
-        let sense = if can_seek {
+        // The lower part of a name lies in the seek line's hit area: while the pointer is on a
+        // name (and the line is not being dragged), the line does not take the pointer, so the
+        // name gets the hover and the click. egui gives a click to the top-most of two click
+        // targets but marks both as hovered, so the line has to step aside here.
+        let on_name = self.seek_drag.is_none()
+            && ui
+                .ctx()
+                .pointer_hover_pos()
+                .is_some_and(|pointer| links.rects.iter().any(|rect| rect.contains(pointer)));
+        let seek_here = can_seek && !on_name;
+        let sense = if seek_here {
             Sense::click_and_drag()
         } else {
             Sense::hover()
         };
         let seek = ui.interact(hit, Id::unique("seek"), sense);
         // A click jumps to the place clicked.
-        if can_seek {
+        if seek_here {
             widgets::hand_on_hover(&seek);
         }
         let mut value = self.seek_drag.unwrap_or(position);
         let mut target = None;
-        if can_seek {
+        if seek_here {
             if (seek.dragged() || seek.clicked() || seek.drag_stopped())
                 && let Some(pointer) = seek.interact_pointer_pos()
             {
@@ -371,7 +394,9 @@ impl PlayerApp {
         }
         let shown = f64::from(value);
         seek.widget_info(|| WidgetInfo::slider(can_seek, shown, "Seek"));
-        let seeking = can_seek && (seek.hovered() || seek.dragged());
+        let seeking = seek_here && (seek.hovered() || seek.dragged());
+        self.seek_line_active = seeking;
+        self.hovered_player_link = links.hovered.clone();
 
         let key = format!("track:{}", track.id);
         let cover = self.covers.get(&key, || track_cover_request(&track));
@@ -439,7 +464,7 @@ impl PlayerApp {
             let target = Duration::try_from_secs_f32(target.max(0.0)).unwrap_or_default();
             self.playback.seek(target);
         }
-        if let Some(page) = link_page {
+        if let Some(page) = links.clicked {
             self.open(page);
         } else if response.clicked()
             && let Some(album) = self
@@ -453,9 +478,9 @@ impl PlayerApp {
     }
 
     /// Paints the second line of the playing track at `pos`, within `width`: the artist, a
-    /// separator and the album, each a link to its page when there is one. Returns the page of
-    /// the link clicked.
-    fn subtitle(&self, ui: &mut Ui, track: &Track, pos: Pos2, width: f32) -> Option<Page> {
+    /// separator and the album, each a link to its page when there is one. A link under the
+    /// pointer is painted in the text colour and underlined.
+    fn subtitle(&self, ui: &mut Ui, track: &Track, pos: Pos2, width: f32) -> Links {
         let palette = widgets::palette(ui);
         let library = self.library.as_ref();
         let artist = track_artist(track);
@@ -497,22 +522,18 @@ impl PlayerApp {
             order.reverse();
         }
         let mut x = pos.x;
-        let mut clicked = None;
+        let mut links = Links::default();
         for index in order {
             let (Some(piece), Some(&room)) = (pieces.get(index), widths.get(index)) else {
                 continue;
             };
-            let galley = widgets::one_line(
-                &painter,
-                &piece.text,
-                line_font.clone(),
-                palette.weak_text,
-                room,
-            );
-            let rect = Rect::from_min_size(pos2(x, pos.y), galley.size());
+            let galley =
+                |colour| widgets::one_line(&painter, &piece.text, line_font.clone(), colour, room);
+            let plain = galley(palette.weak_text);
+            let rect = Rect::from_min_size(pos2(x, pos.y), plain.size());
             x = rect.right();
-            painter.galley(rect.min, galley, palette.weak_text);
             let Some(link) = &piece.link else {
+                painter.galley(rect.min, plain, palette.weak_text);
                 continue;
             };
             let response = ui.interact(
@@ -522,19 +543,24 @@ impl PlayerApp {
             );
             response.widget_info(|| WidgetInfo::labeled(Role::Link, true, &link.label));
             widgets::hand_on_hover(&response);
+            links.rects.push(rect);
             if response.hovered() {
+                painter.galley(rect.min, galley(palette.text), palette.text);
                 painter.hline(
                     rect.x_range(),
                     rect.bottom() - 1.5,
-                    Stroke::new(1.0, palette.weak_text),
+                    Stroke::new(1.0, palette.text),
                 );
+                links.hovered = Some(link.label.clone());
+            } else {
+                painter.galley(rect.min, plain, palette.weak_text);
             }
             let response = response.on_hover_text(link.tooltip);
             if response.clicked() {
-                clicked = Some(link.page.clone());
+                links.clicked = Some(link.page.clone());
             }
         }
-        clicked
+        links
     }
 
     /// Right to left: the queue button, the volume line (not when `compact`), mute (not when
