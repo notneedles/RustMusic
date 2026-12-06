@@ -408,7 +408,7 @@ fn open_search(harness: &mut Harness<'_, PlayerApp>) {
 }
 
 /// Types `text` into the focused search field, replacing what it holds, and lets the field
-/// centre its text again.
+/// settle.
 fn type_into_search(harness: &mut Harness<'_, PlayerApp>, text: &str) {
     harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
     harness.event(egui::Event::Text(text.to_owned()));
@@ -418,54 +418,86 @@ fn type_into_search(harness: &mut Harness<'_, PlayerApp>, text: &str) {
 }
 
 #[test]
-fn the_magnifier_and_the_text_sit_together_in_the_middle_of_the_search_field() {
+fn the_search_field_starts_at_the_left_and_centres_its_height() {
     use rustmusic_player::pages::SearchFieldGeometry;
     let (_fixture, mut harness, _log) = loaded();
     open_search(&mut harness);
-    let centred = |geometry: SearchFieldGeometry, case: &str| {
+    // The magnifier 16 points from the field's left side, the text 10 points after it, and
+    // both in the middle of the field's height. The text's rectangle is the row of its line
+    // (as high as one line of its font), not the letters' own box.
+    let at_the_left = |geometry: SearchFieldGeometry, case: &str| {
         let SearchFieldGeometry {
             field,
             magnifier,
             text,
         } = geometry;
-        let group_centre = (magnifier.left() + text.right()) / 2.0;
         assert!(
-            (group_centre - field.center().x).abs() <= 1.0,
-            "{case}: group {group_centre}, field {field:?}"
+            (magnifier.left() - (field.left() + 16.0)).abs() <= 0.5,
+            "{case}: magnifier {magnifier:?}, field {field:?}"
         );
         assert!(
-            (text.left() - magnifier.right() - 10.0).abs() <= 0.5,
-            "{case}: magnifier {magnifier:?}, text {text:?}"
+            (magnifier.center().y - field.center().y).abs() <= 1.0,
+            "{case}: magnifier {magnifier:?}, field {field:?}"
         );
-        assert!(magnifier.left() > field.left() + 16.0, "{case}");
+        assert!(
+            (text.center().y - field.center().y).abs() <= 1.0,
+            "{case}: text {text:?}, field {field:?}"
+        );
+        assert!(text.height() > 10.0, "{case}: a real row: {text:?}");
+    };
+    let text_after_the_magnifier = |geometry: SearchFieldGeometry, case: &str| {
+        assert!(
+            (geometry.text.left() - (geometry.magnifier.right() + 10.0)).abs() <= 0.5,
+            "{case}: {geometry:?}"
+        );
     };
 
-    // The empty field: the magnifier and the hint.
-    let empty = harness.state().search_field_geometry().unwrap();
-    centred(empty, "empty");
+    // The empty field, focused as the page opens: the magnifier and the hint.
+    assert!(harness.get_by_role(Role::TextInput).is_focused());
+    let focused = harness.state().search_field_geometry().unwrap();
+    at_the_left(focused, "empty, focused");
+    text_after_the_magnifier(focused, "empty, focused");
     assert!(
-        empty.text.width() > 100.0,
-        "the hint is measured: {empty:?}"
+        focused.text.width() > 100.0,
+        "the hint's own width: {focused:?}"
     );
 
-    // A short text: the magnifier and the text, centred again as it changes.
+    // The empty field without the focus: laid out the same.
+    let field = focused.field;
+    click_at(
+        &mut harness,
+        egui::pos2(field.center().x, field.bottom() + 200.0),
+    );
+    harness.run_ok();
+    assert!(!harness.get_by_role(Role::TextInput).is_focused());
+    let unfocused = harness.state().search_field_geometry().unwrap();
+    at_the_left(unfocused, "empty");
+    text_after_the_magnifier(unfocused, "empty");
+    assert_eq!(unfocused, focused, "the focus moves nothing");
+    click_at(&mut harness, focused.magnifier.center());
+    harness.run_ok();
+    assert!(harness.get_by_role(Role::TextInput).is_focused());
+
+    // A short text and a longer one: the same place as the hint.
     type_into_search(&mut harness, "night");
     assert_eq!(harness.state().search_text(), "night");
     let short = harness.state().search_field_geometry().unwrap();
-    centred(short, "short");
-    assert!(short.text.width() < empty.text.width());
+    at_the_left(short, "short");
+    text_after_the_magnifier(short, "short");
+    assert!(short.text.width() < focused.text.width());
+    assert_eq!(short.magnifier, focused.magnifier);
+    assert!((short.text.left() - focused.text.left()).abs() <= 0.5);
     type_into_search(&mut harness, "nightfall over the harbour");
     let longer = harness.state().search_field_geometry().unwrap();
-    centred(longer, "longer");
-    assert!(longer.magnifier.left() < short.magnifier.left());
+    at_the_left(longer, "longer");
+    text_after_the_magnifier(longer, "longer");
+    assert_eq!(longer.magnifier, focused.magnifier);
 
-    // Too long to fit: the magnifier at the left padding, the text after it.
+    // Too long to fit: the magnifier in the same place, and the text area one gap after it.
     type_into_search(&mut harness, &"a very long search text ".repeat(12));
     let long = harness.state().search_field_geometry().unwrap();
-    assert!(
-        (long.magnifier.left() - (long.field.left() + 16.0)).abs() <= 0.5,
-        "{long:?}"
-    );
+    at_the_left(long, "long");
+    assert_eq!(long.magnifier, focused.magnifier);
     let edit = harness.get_by_role(Role::TextInput).rect();
     // The text is wider than its area, and egui scrolls it to show the caret at its end: its
     // start is hidden left of the area and its end is at the area's right side.
@@ -489,6 +521,15 @@ fn the_magnifier_and_the_text_sit_together_in_the_middle_of_the_search_field() {
         edit.right() <= long.field.right() - 40.0,
         "clear of the cross"
     );
+
+    // Emptied again: back to the hint, in the same place.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.key_press(Key::Backspace);
+    harness.run_ok();
+    harness.step();
+    harness.run_ok();
+    assert_eq!(harness.state().search_text(), "");
+    assert_eq!(harness.state().search_field_geometry().unwrap(), focused);
 }
 
 #[test]
@@ -507,7 +548,11 @@ fn a_click_anywhere_on_the_search_field_focuses_it_and_a_click_in_the_text_place
         ("the far right", egui::pos2(geometry.field.right() - 8.0, y)),
         (
             "the room left of the magnifier",
-            egui::pos2(geometry.magnifier.left() - 20.0, y),
+            egui::pos2(geometry.magnifier.left() - 4.0, y),
+        ),
+        (
+            "the gap between the magnifier and the hint",
+            egui::pos2(geometry.magnifier.right() + 5.0, y),
         ),
     ] {
         click_at(&mut harness, away);
