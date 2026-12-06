@@ -57,6 +57,9 @@ fn as_appimage(mut bytes: Vec<u8>) -> Vec<u8> {
     bytes
 }
 
+/// Variables given to the program that is run.
+type Variables = Vec<(String, String)>;
+
 /// A folder with a copy of the player, and files that must never be touched. On Linux, the
 /// copy is an AppImage: the file `RustMusic.AppImage` is what an update replaces, and the
 /// program that runs is a copy of the player in another folder, as if the AppImage were
@@ -68,7 +71,7 @@ struct Installed {
     /// The program that is run.
     run: PathBuf,
     /// The variables that say where the AppImage is.
-    env: Vec<(String, String)>,
+    env: Variables,
     sum: String,
 }
 
@@ -658,7 +661,7 @@ async fn a_linux_copy_that_is_not_its_appimage_only_reports_the_new_version() {
     let plain = installed.folder().join("plain");
     std::fs::write(&plain, std::fs::read(PLAYER).unwrap()).unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
-    let cases: Vec<(&str, Vec<(String, String)>, &str)> = vec![
+    let cases: Vec<(&str, Variables, &str)> = vec![
         ("no AppImage at all", Vec::new(), "APPIMAGE is not set"),
         (
             "a plain program",
