@@ -40,10 +40,19 @@ echo "before: $("$program" --version | tr -d '\r') (built with the test hooks)"
 "$python" .github/scripts/fake-github.py "$work/port" "$version" "$release" 2> "$work/github.log" &
 github=$!
 trap 'kill "$github" 2>/dev/null || true; echo "--- fake GitHub"; cat "$work/github.log"' EXIT
-for _ in $(seq 1 50); do
+# Python can take a while to start on a busy runner: wait up to two minutes.
+for _ in $(seq 1 600); do
   [ -s "$work/port" ] && break
+  if ! kill -0 "$github" 2>/dev/null; then
+    echo "::error::the fake GitHub stopped before it was ready"
+    exit 1
+  fi
   sleep 0.2
 done
+if [ ! -s "$work/port" ]; then
+  echo "::error::the fake GitHub was not ready within two minutes"
+  exit 1
+fi
 port=$(cat "$work/port")
 
 set +e
