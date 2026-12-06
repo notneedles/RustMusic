@@ -59,19 +59,27 @@ enum Slot {
     Missing,
 }
 
-/// A stack of requests shared by worker threads; the newest request is served first.
+/// A stack of requests shared by worker threads; the newest request is served first, except
+/// that the requests marked as urgent are served before all others.
 struct Jobs<T> {
     pending: Mutex<Vec<T>>,
     wake: Condvar,
     closed: AtomicBool,
+    urgent: fn(&T) -> bool,
 }
 
 impl<T> Jobs<T> {
     fn new() -> Arc<Self> {
+        Self::with_urgent(|_| false)
+    }
+
+    /// A stack whose requests for which `urgent` says yes go first (the newest of them first).
+    fn with_urgent(urgent: fn(&T) -> bool) -> Arc<Self> {
         Arc::new(Self {
             pending: Mutex::new(Vec::new()),
             wake: Condvar::new(),
             closed: AtomicBool::new(false),
+            urgent,
         })
     }
 
@@ -83,12 +91,16 @@ impl<T> Jobs<T> {
         self.wake.notify_one();
     }
 
-    /// The newest request, waiting for one; `None` once closed.
+    /// The newest urgent request, or else the newest request, waiting for one; `None` once
+    /// closed.
     fn pop(&self) -> Option<T> {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
             if self.closed.load(Ordering::Relaxed) {
                 return None;
+            }
+            if let Some(index) = pending.iter().rposition(self.urgent) {
+                return Some(pending.remove(index));
             }
             if let Some(request) = pending.pop() {
                 return Some(request);
@@ -146,6 +158,14 @@ enum OnlineJob {
     Address { key: String, query: AddressQuery },
 }
 
+impl OnlineJob {
+    /// The address question of the playing track goes before any picture: a picture can take
+    /// many seconds, and Discord waits for the address.
+    fn is_address(&self) -> bool {
+        matches!(self, Self::Address { .. })
+    }
+}
+
 /// The cover cache of the window.
 pub struct CoverCache {
     slots: HashMap<String, Slot>,
@@ -165,7 +185,7 @@ impl CoverCache {
         let (sender, results) = mpsc::channel();
         let (address_sender, addresses) = mpsc::channel();
         let local = Jobs::new();
-        let online_jobs = Jobs::new();
+        let online_jobs = Jobs::with_urgent(OnlineJob::is_address);
         let online_flag = Arc::new(AtomicBool::new(online));
         for index in 0..LOCAL_WORKERS {
             let worker = LocalWorker {
@@ -624,7 +644,7 @@ mod tests {
 
     #[test]
     fn a_track_change_drops_the_other_address_questions() {
-        let jobs: Arc<Jobs<OnlineJob>> = Jobs::new();
+        let jobs: Arc<Jobs<OnlineJob>> = Jobs::with_urgent(OnlineJob::is_address);
         let question = |key: &str| OnlineJob::Address {
             key: key.to_owned(),
             query: AddressQuery {
@@ -660,5 +680,53 @@ mod tests {
         // Nothing playing: every question goes.
         jobs.push(question("x"));
         assert_eq!(drop_other_addresses(&jobs, None), ["x"]);
+    }
+
+    #[test]
+    fn address_questions_go_before_pictures_and_the_newest_first() {
+        let jobs: Arc<Jobs<OnlineJob>> = Jobs::with_urgent(OnlineJob::is_address);
+        let question = |key: &str| OnlineJob::Address {
+            key: key.to_owned(),
+            query: AddressQuery {
+                album_artist: "A".to_owned(),
+                album: Some(key.to_owned()),
+                artist: "A".to_owned(),
+                title: "T".to_owned(),
+            },
+        };
+        let picture = |key: &str| {
+            OnlineJob::Picture(CoverRequest {
+                key: key.to_owned(),
+                file: PathBuf::from("/m/a.mp3"),
+                artist: None,
+                album: None,
+            })
+        };
+        jobs.push(question("first question"));
+        for key in ["picture 1", "picture 2", "picture 3"] {
+            jobs.push(picture(key));
+        }
+        jobs.push(question("second question"));
+        jobs.push(picture("picture 4"));
+        let order: Vec<String> = std::iter::from_fn(|| {
+            let pending = jobs.pending.lock().unwrap().len();
+            (pending > 0).then(|| match jobs.pop() {
+                Some(OnlineJob::Address { key, .. }) => key,
+                Some(OnlineJob::Picture(request)) => request.key,
+                None => String::new(),
+            })
+        })
+        .collect();
+        assert_eq!(
+            order,
+            [
+                "second question",
+                "first question",
+                "picture 4",
+                "picture 3",
+                "picture 2",
+                "picture 1"
+            ]
+        );
     }
 }

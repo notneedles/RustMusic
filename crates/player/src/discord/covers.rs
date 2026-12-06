@@ -1,6 +1,7 @@
 //! The web address of each album's cover for Discord, remembered in the cache folder so that
 //! each album is asked about once: the Cover Art Archive's address (and how it was found), or
-//! "none" (which is asked again after 30 days).
+//! "none" (which is asked again after 3 days). A question that got no answer is asked again
+//! soon, then less and less often.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -14,16 +15,27 @@ use crate::settings::write_atomically;
 
 /// Name of the file, in the cache folder.
 pub const FILE: &str = "discord-covers.json";
-/// How long "this album has no cover" is believed.
-pub const NONE_EXPIRES: u64 = 30 * 24 * 60 * 60;
-/// How long to wait before asking again about an album whose question got no answer (the
-/// services could not be reached).
-const RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
+/// How long "this album has no cover" is believed (new albums often get their cover in the
+/// archive some days after they come out).
+pub const NONE_EXPIRES: u64 = 3 * 24 * 60 * 60;
+/// How long to wait before asking again about an album whose last `failures` questions got no
+/// answer (the services could not be reached): 10 seconds, 30 seconds, a minute, then every 5
+/// minutes.
+pub fn retry_after(failures: u32) -> Duration {
+    Duration::from_secs(match failures {
+        0 | 1 => 10,
+        2 => 30,
+        3 => 60,
+        _ => 5 * 60,
+    })
+}
 /// Most albums remembered.
 const MAX_ENTRIES: usize = 10_000;
 /// The rules the answers were found with: 2 since 5.4.1 (every matching release group, then
-/// the recording's). A "none" found with older rules is asked again.
-const RULES: u32 = 2;
+/// the recording's), 3 since 5.4.2 (the archive's redirect is believed without following it;
+/// before, a missing picture behind the redirect could be taken for "none"). A "none" found
+/// with older rules is asked again.
+const RULES: u32 = 3;
 
 /// What is known about one album.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,7 +74,8 @@ struct Saved {
 pub struct CoverAddresses {
     file: Option<PathBuf>,
     albums: HashMap<String, Entry>,
-    asked: HashMap<String, Instant>,
+    /// The questions that got no answer: when the last one ended, and how many in a row.
+    failed: HashMap<String, (Instant, u32)>,
     /// The questions whose answer is still expected.
     waiting: HashSet<String>,
 }
@@ -97,7 +110,7 @@ impl CoverAddresses {
         Self {
             file,
             albums,
-            asked: HashMap::new(),
+            failed: HashMap::new(),
             waiting: HashSet::new(),
         }
     }
@@ -121,16 +134,17 @@ impl CoverAddresses {
     }
 
     /// Whether to ask about the album `key` now: not while an earlier question waits for its
-    /// answer (or, when it got none, for a while). Asking makes it wait for its answer.
+    /// answer, nor, after questions that got none, before [`retry_after`] has passed. Asking
+    /// makes it wait for its answer.
     pub fn should_ask(&mut self, key: &str, now: Instant) -> bool {
-        if self
-            .asked
-            .get(key)
-            .is_some_and(|asked| now.duration_since(*asked) < RETRY_AFTER)
+        if self.waiting.contains(key) {
+            return false;
+        }
+        if let Some((ended, failures)) = self.failed.get(key)
+            && now.saturating_duration_since(*ended) < retry_after(*failures)
         {
             return false;
         }
-        self.asked.insert(key.to_owned(), now);
         self.waiting.insert(key.to_owned());
         true
     }
@@ -143,16 +157,26 @@ impl CoverAddresses {
     /// The question about `key` was dropped before it was asked: it may be asked again later.
     pub fn forget(&mut self, key: &str) {
         self.waiting.remove(key);
-        self.asked.remove(key);
     }
 
-    /// The answer about `key`: `Ok` is remembered (and saved), `Err` (no answer) is not.
-    pub fn record(&mut self, key: &str, answer: Result<Option<CoverAddress>, ()>, now: u64) {
+    /// The answer about `key`, received at `now` (Unix time in seconds) and `at`: `Ok` is
+    /// remembered (and saved); `Err` (no answer) is not, and counts towards waiting longer
+    /// before the next question.
+    pub fn record(
+        &mut self,
+        key: &str,
+        answer: Result<Option<CoverAddress>, ()>,
+        now: u64,
+        at: Instant,
+    ) {
         self.waiting.remove(key);
         let Ok(found) = answer else {
+            let failures = self.failed.get(key).map_or(0, |(_, failures)| *failures);
+            self.failed
+                .insert(key.to_owned(), (at, failures.saturating_add(1)));
             return;
         };
-        self.asked.remove(key);
+        self.failed.remove(key);
         if self.albums.len() >= MAX_ENTRIES && !self.albums.contains_key(key) {
             // The oldest answers go first.
             let mut by_age: Vec<(u64, String)> = self
@@ -223,13 +247,18 @@ mod tests {
         let album = key(" Aurora Fields", "Northern LIGHTS ");
         assert_eq!(album, key("aurora fields", "northern lights"));
         assert_eq!(covers.get(&album, NOW), Known::Unknown);
-        covers.record(&album, Ok(Some(found("https://x/front-500"))), NOW);
+        covers.record(
+            &album,
+            Ok(Some(found("https://x/front-500"))),
+            NOW,
+            Instant::now(),
+        );
         assert_eq!(
             covers.get(&album, NOW),
             Known::Address("https://x/front-500".to_owned())
         );
         let other = key("Lena Marlowe", "Paper Boats");
-        covers.record(&other, Ok(None), NOW);
+        covers.record(&other, Ok(None), NOW, Instant::now());
         assert_eq!(covers.get(&other, NOW), Known::None);
 
         // Read back at the next start.
@@ -239,11 +268,11 @@ mod tests {
             Known::Address("https://x/front-500".to_owned()),
             "an address does not expire"
         );
-        assert_eq!(again.get(&other, NOW + 29 * 86_400), Known::None);
+        assert_eq!(again.get(&other, NOW + 2 * 86_400), Known::None);
         assert_eq!(
-            again.get(&other, NOW + 31 * 86_400),
+            again.get(&other, NOW + 3 * 86_400 + 1),
             Known::Unknown,
-            "\"none\" expires after 30 days"
+            "\"none\" expires after 3 days"
         );
     }
 
@@ -254,10 +283,42 @@ mod tests {
         let t = Instant::now();
         assert!(covers.should_ask(&album, t));
         assert!(!covers.should_ask(&album, t + Duration::from_secs(5)));
-        covers.record(&album, Err(()), NOW);
+        covers.record(&album, Err(()), NOW, t + Duration::from_secs(5));
         assert_eq!(covers.get(&album, NOW), Known::Unknown);
-        assert!(!covers.should_ask(&album, t + Duration::from_secs(60)));
-        assert!(covers.should_ask(&album, t + Duration::from_secs(11 * 60)));
+        assert!(!covers.should_ask(&album, t + Duration::from_secs(14)));
+        assert!(covers.should_ask(&album, t + Duration::from_secs(15)));
+    }
+
+    #[test]
+    fn questions_without_answers_are_asked_again_sooner_then_later() {
+        let mut covers = CoverAddresses::load(None);
+        let album = key("Werenoi", "Telegram 2");
+        let mut t = Instant::now();
+        assert!(covers.should_ask(&album, t));
+        // No answer each time: 10 s, 30 s, 60 s, then 5 minutes, and 5 minutes again.
+        for wait in [10, 30, 60, 300, 300] {
+            covers.record(&album, Err(()), NOW, t);
+            assert!(
+                !covers.should_ask(&album, t + Duration::from_secs(wait - 1)),
+                "{wait}"
+            );
+            t += Duration::from_secs(wait);
+            assert!(covers.should_ask(&album, t), "{wait}");
+        }
+        // An answer resets the count: after the next failure, 10 seconds again.
+        covers.record(&album, Ok(None), NOW, t);
+        assert_eq!(covers.get(&album, NOW), Known::None);
+        let other = key("Werenoi", "Pyramide");
+        assert!(covers.should_ask(&other, t));
+        covers.record(&other, Err(()), NOW, t);
+        covers.record(&other, Err(()), NOW, t);
+        assert!(!covers.should_ask(&other, t + Duration::from_secs(29)));
+        assert!(covers.should_ask(&other, t + Duration::from_secs(30)));
+        covers.record(&other, Ok(None), NOW, t + Duration::from_secs(31));
+        assert!(covers.should_ask(&other, t + Duration::from_secs(31)));
+        covers.record(&other, Err(()), NOW, t + Duration::from_secs(32));
+        assert!(!covers.should_ask(&other, t + Duration::from_secs(41)));
+        assert!(covers.should_ask(&other, t + Duration::from_secs(42)));
     }
 
     #[test]
@@ -300,13 +361,14 @@ mod tests {
                 found_by: FoundBy::Recording,
             })),
             NOW,
+            Instant::now(),
         );
         let saved = std::fs::read_to_string(&file).unwrap();
         assert!(saved.contains(r#""found_by":"recording""#), "{saved}");
-        assert!(saved.contains(r#""rules":2"#), "{saved}");
+        assert!(saved.contains(r#""rules":3"#), "{saved}");
         // A "none" found with the new rules is believed.
         let other = key("Lena Marlowe", "Paper Boats");
-        covers.record(&other, Ok(None), NOW);
+        covers.record(&other, Ok(None), NOW, Instant::now());
         assert_eq!(
             CoverAddresses::load(Some(file)).get(&other, NOW),
             Known::None
@@ -324,7 +386,7 @@ mod tests {
         covers.forget(&album);
         assert!(!covers.is_waiting(&album));
         assert!(covers.should_ask(&album, t + Duration::from_secs(1)));
-        covers.record(&album, Err(()), NOW);
+        covers.record(&album, Err(()), NOW, Instant::now());
         assert!(!covers.is_waiting(&album), "no answer is coming");
     }
 }

@@ -1192,7 +1192,8 @@ impl PlayerApp {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
         for (key, answer) in self.covers.take_addresses() {
-            self.discord_covers.record(&key, answer, now);
+            self.discord_covers
+                .record(&key, answer, now, Instant::now());
         }
         let playing = if self.settings.discord_presence {
             self.discord_activity_now(now)

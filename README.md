@@ -560,9 +560,12 @@ RustMusic asks MusicBrainz for the album, as it does for missing covers, and giv
 address of a front cover in the Cover Art Archive. It tries each version of the album
 MusicBrainz knows (the first five) until one has a cover there; for a track without an album,
 or when none has, it looks up the track itself and tries the albums it appears on. The answer
-is remembered (a track or album without a cover there is asked about again after 30 days). A
-new track waits up to three seconds for its cover before Discord is told, so the logo does not
-flash. An album the Cover Art Archive does not have shows the RustMusic logo.
+is remembered (a track or album without a cover there is asked about again after 3 days, since
+new albums often get their cover some days after they come out). When the services cannot be
+reached, the question is asked again while the track plays: after 10 seconds, 30 seconds and a
+minute, then every 5 minutes, and the cover replaces the logo as soon as it is found. A new
+track waits up to three seconds for its cover before Discord is told, so the logo does not
+flash. Only an album the Cover Art Archive does not have shows the RustMusic logo.
 
 **What leaves the computer.** The title, the artist and the cover's address go only to the
 Discord program on your computer, which shows them on your profile. With online

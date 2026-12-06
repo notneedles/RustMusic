@@ -8,8 +8,9 @@ versions without a changelog.
 
 ## [5.4.2] - 2026-12-06
 
-A cleaner Discord card, album and artist pages without the strip at the top, and the mouse's
-back button. The server, its routes and its answers are unchanged.
+A cleaner Discord card whose cover no longer goes missing, album and artist pages without the
+strip at the top, a lighter floating player with links to the artist and the album, and the
+mouse's back button. The server, its routes and its answers are unchanged.
 
 ### Added
 
@@ -30,6 +31,14 @@ back button. The server, its routes and its answers are unchanged.
   its cover, title, artist and position line are drawn on the player itself.
 - In the floating player, the artist and the album of the playing track are two links: the
   artist opens the artist's page, the album opens the album.
+
+### Fixed
+
+- The Discord card no longer shows the logo for albums whose cover the Cover Art Archive has:
+  checking for the cover is quicker (the archive's first answer is enough), a check that fails
+  is tried again after 10 seconds instead of 10 minutes, and it goes before the player's own
+  picture downloads. "No cover" is now believed for 3 days instead of 30, and the answers of
+  5.4.1 without a cover are checked again.
 
 ## [5.4.1] - 2026-12-06
 
