@@ -146,7 +146,10 @@ impl Updates {
             Outcome::Available {
                 version,
                 reason:
-                    CannotInstall::NotWritable | CannotInstall::Translocated | CannotInstall::OtherBuild,
+                    CannotInstall::NotWritable
+                    | CannotInstall::Translocated
+                    | CannotInstall::OtherBuild
+                    | CannotInstall::NotAppImage,
             }
             | Outcome::Failed { version, .. }
                 if !self.available_notice_hidden =>
@@ -383,6 +386,7 @@ mod tests {
             CannotInstall::NotWritable,
             CannotInstall::Translocated,
             CannotInstall::OtherBuild,
+            CannotInstall::NotAppImage,
         ] {
             assert_eq!(
                 shown(Outcome::Available {
@@ -400,7 +404,7 @@ mod tests {
             }),
             available
         );
-        for reason in [CannotInstall::Busy, CannotInstall::NoArchive] {
+        for reason in [CannotInstall::Busy, CannotInstall::NoPackage] {
             assert_eq!(
                 shown(Outcome::Available {
                     version: v,

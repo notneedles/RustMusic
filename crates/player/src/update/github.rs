@@ -1,5 +1,5 @@
-//! Talking to GitHub: the latest release of the repository, the asset made for this build,
-//! the release's `SHA256SUMS.txt`, and downloads that stop at a size limit.
+//! Talking to GitHub: the latest release of the repository, the file made for this build with
+//! GitHub's SHA-256 digest of it, and a download that stops at its listed size.
 //!
 //! Only public endpoints are used, without an account or a key: GitHub sees the computer's
 //! IP address and the User-Agent (the program's name and version).
@@ -29,22 +29,18 @@ pub const DEFAULT_API: &str = "https://api.github.com";
 pub const RELEASES_PAGE: &str = "https://github.com/notneedles/RustMusic/releases/latest";
 /// The version of GitHub's REST API the answers are read in.
 pub const API_VERSION: &str = "2022-11-28";
-/// The file of each release that lists the SHA-256 sums of its archives.
-pub const SUMS_FILE: &str = "SHA256SUMS.txt";
 /// Largest release description accepted.
 pub const MAX_RELEASE_BYTES: u64 = 1024 * 1024;
-/// Largest `SHA256SUMS.txt` accepted.
-pub const MAX_SUMS_BYTES: u64 = 64 * 1024;
-/// Largest archive accepted.
-pub const MAX_ARCHIVE_BYTES: u64 = 200 * 1024 * 1024;
+/// Largest release file accepted.
+pub const MAX_PACKAGE_BYTES: u64 = 200 * 1024 * 1024;
 /// Time allowed to open a connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest wait for the next piece of an answer.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
-/// Time allowed for the release description and the sums file.
+/// Time allowed for the release description.
 const SMALL_TIMEOUT: Duration = Duration::from_secs(30);
-/// Time allowed for the whole archive.
-const ARCHIVE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// Time allowed for the whole release file.
+const PACKAGE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// Most redirects followed (the download of an asset is one redirect to GitHub's file host).
 const MAX_REDIRECTS: usize = 5;
 
@@ -78,49 +74,32 @@ pub fn newer_version(release: &Release, current: Version) -> Option<Version> {
     Version::parse(&release.tag_name).filter(|version| *version > current)
 }
 
-/// The asset made for `build`, named exactly `rustmusic-<tag>-<target>.<extension>`.
+/// The file made for `build`, named exactly `RustMusic-<tag>-<system>.<extension>`.
 pub fn choose_asset<'a>(release: &'a Release, build: &Build) -> Option<&'a Asset> {
     let name = build.asset_name(&release.tag_name);
     release.assets.iter().find(|asset| asset.name == name)
 }
 
-/// The asset holding the release's SHA-256 sums.
-pub fn sums_asset(release: &Release) -> Option<&Asset> {
-    release.assets.iter().find(|asset| asset.name == SUMS_FILE)
-}
-
-/// The sum given for `file_name` in a `SHA256SUMS.txt` (lines `<hex>  <name>`, or
-/// `<hex> *<name>` as `sha256sum --binary` writes them). `None` when no line names the file,
-/// or when two lines name it with different sums.
-pub fn sum_for(sums: &str, file_name: &str) -> Option<[u8; 32]> {
-    let mut found: Option<[u8; 32]> = None;
-    for line in sums.lines() {
-        let line = line.trim_end_matches('\r');
-        let Some((hex, rest)) = line.split_once(' ') else {
-            continue;
-        };
-        let name = rest.strip_prefix(' ').or_else(|| rest.strip_prefix('*'));
-        if name != Some(file_name) {
-            continue;
-        }
-        let sum = parse_sha256(hex)?;
-        if found.is_some_and(|earlier| earlier != sum) {
-            return None;
-        }
-        found = Some(sum);
-    }
-    found
-}
-
-/// The SHA-256 in GitHub's `digest` field of an asset. `Ok(None)` when there is no digest, or
-/// one made with another algorithm; an error when it says SHA-256 but cannot be read.
-pub fn digest_sha256(digest: Option<&str>) -> Result<Option<[u8; 32]>, String> {
-    match digest.and_then(|digest| digest.strip_prefix("sha256:")) {
-        None => Ok(None),
-        Some(hex) => parse_sha256(hex)
-            .map(Some)
-            .ok_or_else(|| format!("GitHub's digest of the archive cannot be read: {hex:?}")),
-    }
+/// The SHA-256 in GitHub's `digest` field of an asset (`sha256:<64 hexadecimal digits>`).
+/// There is no other list of sums, so a file without a digest, with a digest made with another
+/// algorithm, or with one that cannot be read, cannot be checked: an error, and no update.
+pub fn digest_sha256(asset: &Asset) -> Result<[u8; 32], String> {
+    let Some(digest) = asset.digest.as_deref() else {
+        return Err(format!(
+            "GitHub gives no SHA-256 digest of {}, so it cannot be checked",
+            asset.name
+        ));
+    };
+    digest
+        .strip_prefix("sha256:")
+        .and_then(parse_sha256)
+        .ok_or_else(|| {
+            format!(
+                "GitHub's digest of {} is not a SHA-256 that can be read ({digest:?}), so it \
+                 cannot be checked",
+                asset.name
+            )
+        })
 }
 
 /// 64 hexadecimal digits.
@@ -284,43 +263,16 @@ impl GitHub {
         })
     }
 
-    /// A small asset (the sums file), at most `limit` bytes and exactly its listed size.
-    pub async fn download_small(&self, asset: &Asset, limit: u64) -> Result<Vec<u8>, FetchError> {
-        if asset.size > limit {
-            return Err(FetchError::Invalid(format!(
-                "{} is listed with {} bytes, more than the {limit} accepted",
-                asset.name, asset.size
-            )));
-        }
-        let response = self
-            .get(
-                &self.asset_url(asset),
-                "application/octet-stream",
-                SMALL_TIMEOUT,
-            )
-            .await?;
-        let body = read_limited(response, limit).await?;
-        if body.len() as u64 != asset.size {
-            return Err(FetchError::Invalid(format!(
-                "{} has {} bytes instead of the {} listed",
-                asset.name,
-                body.len(),
-                asset.size
-            )));
-        }
-        Ok(body)
-    }
-
-    /// Downloads an archive into the new file `path`, at most [`MAX_ARCHIVE_BYTES`] and
+    /// Downloads a release file into the new file `path`, at most [`MAX_PACKAGE_BYTES`] and
     /// exactly its listed size, and returns its SHA-256.
-    pub async fn download_archive(
+    pub async fn download_package(
         &self,
         asset: &Asset,
         path: &Path,
     ) -> Result<[u8; 32], FetchError> {
-        if asset.size > MAX_ARCHIVE_BYTES {
+        if asset.size > MAX_PACKAGE_BYTES {
             return Err(FetchError::Invalid(format!(
-                "{} is listed with {} bytes, more than the {MAX_ARCHIVE_BYTES} accepted",
+                "{} is listed with {} bytes, more than the {MAX_PACKAGE_BYTES} accepted",
                 asset.name, asset.size
             )));
         }
@@ -328,7 +280,7 @@ impl GitHub {
             .get(
                 &self.asset_url(asset),
                 "application/octet-stream",
-                ARCHIVE_TIMEOUT,
+                PACKAGE_TIMEOUT,
             )
             .await?;
         if let Some(length) = response.content_length()
@@ -388,7 +340,6 @@ async fn read_limited(mut response: Response, limit: u64) -> Result<Vec<u8>, Fet
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::update::ArchiveKind;
 
     fn asset(id: u64, name: &str) -> Asset {
         Asset {
@@ -405,11 +356,13 @@ mod tests {
             draft: false,
             prerelease: false,
             assets: [
+                "RustMusic-{tag}-windows-x64.exe",
+                "RustMusic-{tag}-linux-x64.AppImage",
+                "RustMusic-{tag}-linux-arm64.AppImage",
+                "RustMusic-{tag}-macos-arm64.dmg",
+                "RustMusic-{tag}-macos-x64.dmg",
+                "RustMusic-{tag}-linux-x64.tar.gz",
                 "rustmusic-{tag}-x86_64-pc-windows-msvc.zip",
-                "rustmusic-{tag}-x86_64-unknown-linux-gnu.tar.gz",
-                "rustmusic-{tag}-aarch64-apple-darwin.tar.gz",
-                "rustmusic-{tag}-x86_64-unknown-linux-gnu.zip",
-                "rustmusic-{tag}-x86_64-unknown-linux-musl.tar.gz",
                 "SHA256SUMS.txt",
             ]
             .iter()
@@ -444,120 +397,104 @@ mod tests {
     }
 
     #[test]
-    fn each_build_takes_exactly_its_own_archive() {
-        let release = release("5.4.0");
+    fn each_build_takes_exactly_its_own_file() {
+        let release = release("5.5.0");
         let name = |build: &Build| choose_asset(&release, build).map(|asset| asset.name.clone());
-        assert_eq!(
-            name(&Build::WINDOWS).as_deref(),
-            Some("rustmusic-5.4.0-x86_64-pc-windows-msvc.zip")
-        );
-        assert_eq!(
-            name(&Build::LINUX).as_deref(),
-            Some("rustmusic-5.4.0-x86_64-unknown-linux-gnu.tar.gz")
-        );
-        assert_eq!(
-            name(&Build::MACOS).as_deref(),
-            Some("rustmusic-5.4.0-aarch64-apple-darwin.tar.gz")
-        );
-        assert_eq!(Build::WINDOWS.kind, ArchiveKind::Zip);
-        assert_eq!(Build::LINUX.kind, ArchiveKind::TarGz);
-        assert_eq!(Build::MACOS.kind, ArchiveKind::TarGz);
-        assert_eq!(sums_asset(&release).map(|asset| asset.id), Some(6));
+        for (build, expected) in [
+            (Build::WINDOWS_X64, "RustMusic-5.5.0-windows-x64.exe"),
+            (Build::LINUX_X64, "RustMusic-5.5.0-linux-x64.AppImage"),
+            (Build::LINUX_ARM64, "RustMusic-5.5.0-linux-arm64.AppImage"),
+            (Build::MACOS_ARM64, "RustMusic-5.5.0-macos-arm64.dmg"),
+            (Build::MACOS_X64, "RustMusic-5.5.0-macos-x64.dmg"),
+        ] {
+            assert_eq!(name(&build).as_deref(), Some(expected));
+        }
 
         // Without the exact name, nothing is chosen.
         let mut renamed = release.clone();
         for asset in &mut renamed.assets {
-            asset.name = asset.name.replace("rustmusic-", "RustMusic-");
+            asset.name = asset.name.replace("RustMusic-", "rustmusic-");
         }
-        assert!(choose_asset(&renamed, &Build::LINUX).is_none());
+        assert!(choose_asset(&renamed, &Build::LINUX_X64).is_none());
         let empty = Release {
             assets: Vec::new(),
             ..release
         };
-        assert!(choose_asset(&empty, &Build::WINDOWS).is_none());
+        assert!(choose_asset(&empty, &Build::WINDOWS_X64).is_none());
     }
 
     #[test]
-    fn this_build_is_one_of_the_three_or_none() {
+    fn this_build_is_one_of_the_five_or_none() {
         let this = crate::update::this_build();
-        if cfg!(all(
+        let expected = if cfg!(all(
             target_os = "linux",
             target_arch = "x86_64",
             target_env = "gnu"
         )) {
-            assert_eq!(this, Some(Build::LINUX));
+            Some(Build::LINUX_X64)
+        } else if cfg!(all(
+            target_os = "linux",
+            target_arch = "aarch64",
+            target_env = "gnu"
+        )) {
+            Some(Build::LINUX_ARM64)
         } else if cfg!(all(windows, target_arch = "x86_64", target_env = "msvc")) {
-            assert_eq!(this, Some(Build::WINDOWS));
+            Some(Build::WINDOWS_X64)
         } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-            assert_eq!(this, Some(Build::MACOS));
+            Some(Build::MACOS_ARM64)
+        } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+            Some(Build::MACOS_X64)
         } else {
-            assert_eq!(this, None);
-        }
+            None
+        };
+        assert_eq!(this, expected);
     }
 
     #[test]
-    fn the_sums_file_is_read_line_by_line() {
-        let a = "26c69c4a813db950917e132c3b8cfad80023042a1313d816c658ed2824116c71";
-        let b = "be5faae9db32dcdb0d2a54b29f2aed8797bbea89d9dca075e8ffa7688878c271";
-        let text = format!(
-            "{a}  rustmusic-5.2.0-aarch64-apple-darwin.tar.gz\n\
-             {b}  rustmusic-5.2.0-x86_64-pc-windows-msvc.zip\r\n\
-             {}  rustmusic-5.2.0-x86_64-unknown-linux-gnu.tar.gz\n",
-            b.to_uppercase()
-        );
-        let sum = sum_for(&text, "rustmusic-5.2.0-aarch64-apple-darwin.tar.gz").unwrap();
-        assert_eq!(to_hex(&sum), a);
-        let sum = sum_for(&text, "rustmusic-5.2.0-x86_64-pc-windows-msvc.zip").unwrap();
-        assert_eq!(to_hex(&sum), b);
-        let sum = sum_for(&text, "rustmusic-5.2.0-x86_64-unknown-linux-gnu.tar.gz").unwrap();
-        assert_eq!(to_hex(&sum), b, "upper-case digits");
-
-        // `sha256sum --binary` marks the name with a star.
-        let binary = format!("{a} *rustmusic.zip\n");
-        assert!(sum_for(&binary, "rustmusic.zip").is_some());
-
-        // No line for the file, a part of its name, or a damaged sum: nothing.
-        assert_eq!(sum_for(&text, "rustmusic-5.2.0.zip"), None);
-        assert_eq!(sum_for(&text, "aarch64-apple-darwin.tar.gz"), None);
-        assert_eq!(sum_for(&text, ""), None);
-        assert_eq!(sum_for(&format!("{}  x.zip\n", &a[..63]), "x.zip"), None);
-        assert_eq!(sum_for(&format!("{}g  x.zip\n", &a[..63]), "x.zip"), None);
-        assert_eq!(sum_for(&format!("{a}\tx.zip\n"), "x.zip"), None);
-        // Two different sums for one file: refused.
-        assert_eq!(sum_for(&format!("{a}  x.zip\n{b}  x.zip\n"), "x.zip"), None);
-        assert!(sum_for(&format!("{a}  x.zip\n{a}  x.zip\n"), "x.zip").is_some());
-    }
-
-    #[test]
-    fn github_digests_are_read_when_they_are_sha256() {
+    fn only_a_readable_sha256_digest_lets_a_file_be_checked() {
         let hex = "69b82f3e4e4eb0e8517a7ddb68eaad593254301530ea24682abd739fb3275993";
-        let digest = format!("sha256:{hex}");
-        assert_eq!(
-            digest_sha256(Some(&digest))
-                .unwrap()
-                .map(|sum| to_hex(&sum)),
-            Some(hex.to_owned())
-        );
-        assert_eq!(digest_sha256(None).unwrap(), None);
-        assert_eq!(digest_sha256(Some("sha512:abcd")).unwrap(), None);
-        assert!(digest_sha256(Some("sha256:abcd")).is_err());
+        let mut file = asset(1, "RustMusic-5.5.0-linux-x64.AppImage");
+        file.digest = Some(format!("sha256:{hex}"));
+        assert_eq!(to_hex(&digest_sha256(&file).unwrap()), hex);
+        file.digest = Some(format!("sha256:{}", hex.to_uppercase()));
+        assert_eq!(to_hex(&digest_sha256(&file).unwrap()), hex);
+
+        // No digest, another algorithm, or a damaged one: refused, naming the file.
+        for digest in [
+            None,
+            Some("sha512:abcd".to_owned()),
+            Some("sha256:abcd".to_owned()),
+            Some(format!("sha256:{}g", &hex[..63])),
+            Some(format!("sha256:{hex}0")),
+            Some(hex.to_owned()),
+            Some(String::new()),
+        ] {
+            file.digest = digest.clone();
+            let error = digest_sha256(&file).unwrap_err();
+            assert!(
+                error.contains("RustMusic-5.5.0-linux-x64.AppImage"),
+                "{digest:?}: {error}"
+            );
+            assert!(error.contains("cannot be checked"), "{digest:?}: {error}");
+        }
     }
 
     #[test]
     fn the_release_description_of_github_is_understood() {
         let json = r#"{
             "url": "https://api.github.com/repos/notneedles/RustMusic/releases/1",
-            "tag_name": "5.2.0", "name": "5.2.0", "draft": false, "prerelease": false,
+            "tag_name": "5.5.0", "name": "5.5.0", "draft": false, "prerelease": false,
             "assets": [{
-                "id": 123, "name": "SHA256SUMS.txt", "size": 333,
+                "id": 123, "name": "RustMusic-5.5.0-windows-x64.exe", "size": 333,
                 "digest": "sha256:69b82f3e4e4eb0e8517a7ddb68eaad593254301530ea24682abd739fb3275993",
                 "browser_download_url": "https://github.com/x"
-            }, {"id": 124, "name": "a.zip", "size": 5, "digest": null}]
+            }, {"id": 124, "name": "a.dmg", "size": 5, "digest": null}]
         }"#;
         let release: Release = serde_json::from_str(json).unwrap();
-        assert_eq!(release.tag_name, "5.2.0");
+        assert_eq!(release.tag_name, "5.5.0");
         assert_eq!(release.assets.len(), 2);
         assert_eq!(release.assets[0].id, 123);
+        assert!(digest_sha256(&release.assets[0]).is_ok());
         assert!(release.assets[1].digest.is_none());
         // Without the draft or pre-release flags, the answer is not trusted.
         assert!(serde_json::from_str::<Release>(r#"{"tag_name": "9.9.9"}"#).is_err());

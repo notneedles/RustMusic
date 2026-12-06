@@ -278,11 +278,14 @@ pub fn make_executable(_program: &Path) -> io::Result<()> {
 }
 
 /// Runs `<program> --version` (no shell, no window, standard output read, at most
-/// `time_limit`) and checks that it prints exactly `rustmusic <expected>` and succeeds.
+/// `time_limit`) and checks that it prints exactly `rustmusic <expected>` and succeeds. An
+/// AppImage (`appimage`) is told to unpack itself and run (`APPIMAGE_EXTRACT_AND_RUN`), so
+/// the check does not depend on FUSE.
 pub fn check_program(
     program: &Path,
     expected: Version,
     time_limit: Duration,
+    appimage: bool,
 ) -> Result<(), String> {
     let mut command = Command::new(program);
     command
@@ -290,6 +293,9 @@ pub fn check_program(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    if appimage {
+        command.env("APPIMAGE_EXTRACT_AND_RUN", "1");
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
@@ -624,19 +630,34 @@ mod tests {
             "good",
             r#"[ "$1" = "--version" ] && echo "rustmusic 9.9.9""#,
         );
-        check_program(&good, version, CHECK_TIME_LIMIT).unwrap();
+        check_program(&good, version, CHECK_TIME_LIMIT, false).unwrap();
+        // An AppImage is told to unpack itself rather than to need FUSE.
+        let unpacking = script(
+            "unpacking",
+            r#"[ "$APPIMAGE_EXTRACT_AND_RUN" = 1 ] && echo "rustmusic 9.9.9""#,
+        );
+        check_program(&unpacking, version, CHECK_TIME_LIMIT, true).unwrap();
+        assert!(check_program(&unpacking, version, CHECK_TIME_LIMIT, false).is_err());
         let wrong = script("wrong", "echo rustmusic 9.9.8");
-        assert!(check_program(&wrong, version, CHECK_TIME_LIMIT).is_err());
+        assert!(check_program(&wrong, version, CHECK_TIME_LIMIT, true).is_err());
         let extra = script("extra", "echo rustmusic 9.9.9; echo more");
-        assert!(check_program(&extra, version, CHECK_TIME_LIMIT).is_err());
+        assert!(check_program(&extra, version, CHECK_TIME_LIMIT, false).is_err());
         let failing = script("failing", "echo rustmusic 9.9.9; exit 3");
-        assert!(check_program(&failing, version, CHECK_TIME_LIMIT).is_err());
+        assert!(check_program(&failing, version, CHECK_TIME_LIMIT, false).is_err());
         let slow = script("slow", "sleep 30");
         let started = Instant::now();
-        let error = check_program(&slow, version, Duration::from_millis(300)).unwrap_err();
+        let error = check_program(&slow, version, Duration::from_millis(300), false).unwrap_err();
         assert!(error.contains("did not answer"), "{error}");
         assert!(started.elapsed() < Duration::from_secs(10));
-        assert!(check_program(&dir.path().join("missing"), version, CHECK_TIME_LIMIT).is_err());
+        assert!(
+            check_program(
+                &dir.path().join("missing"),
+                version,
+                CHECK_TIME_LIMIT,
+                false
+            )
+            .is_err()
+        );
     }
 }
 

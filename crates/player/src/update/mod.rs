@@ -1,4 +1,4 @@
-//! Updates: looks for a newer release of RustMusic on GitHub, downloads the archive made for
+//! Updates: looks for a newer release of RustMusic on GitHub, downloads the file made for
 //! this build, checks it, and puts the new program in place of the running one for the next
 //! start. Nothing restarts by itself.
 //!
@@ -8,29 +8,33 @@
 //! 1. the latest release of the repository (found by its number) counts when it is published
 //!    (not a draft or a pre-release), its tag is a plain `N.N.N`, and it is newer than this
 //!    program;
-//! 2. only the three builds that are published (Windows x86_64, Linux x86_64 with glibc,
-//!    macOS on Apple Silicon) install it; any other build only says that it exists;
-//! 3. the archive must have exactly the size GitHub lists, and its SHA-256 must be the one in
-//!    the release's `SHA256SUMS.txt` (and GitHub's own digest, when given);
-//! 4. the program (or the application bundle on macOS) is unpacked into a staging folder next
-//!    to the running one, must answer `--version` with the new version, and is then renamed
-//!    into place; the old one is renamed to `<name>.before-update` and removed at the next start.
+//! 2. only the five builds that are published install it (Windows x64, Linux x64 and arm64,
+//!    macOS on Apple Silicon and on Intel); any other build only says that it exists;
+//! 3. the file must have exactly the size GitHub lists, and its SHA-256 must be GitHub's own
+//!    digest of it (a file without a readable SHA-256 digest is not installed);
+//! 4. the new program is put in a staging folder next to what it replaces: on Windows the
+//!    file is the program; on Linux it is an AppImage, which replaces the AppImage the program
+//!    was started from; on macOS it is a disk image, from which the application bundle is
+//!    copied. The new program must answer `--version` with the new version, and is then
+//!    renamed into place; the old one is renamed to `<name>.before-update` and removed at the
+//!    next start.
 
-mod archive;
+mod appimage;
+mod dmg;
 mod github;
 mod install;
 pub mod state;
 mod version;
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::SystemTime;
 
-pub use archive::{ArchiveKind, MAX_UNPACKED_BYTES, Wanted, extract};
+pub use appimage::{APPIMAGE_MAGIC, ELF_MAGIC, is_appimage, running_appimage};
+pub use dmg::{BUNDLE, DITTO, HDIUTIL, MAX_COPIED_BYTES};
 pub use github::{
-    DEFAULT_API, MAX_ARCHIVE_BYTES, RELEASES_PAGE, REPOSITORY_ID, SUMS_FILE, choose_asset,
-    newer_version, sum_for,
+    DEFAULT_API, MAX_PACKAGE_BYTES, RELEASES_PAGE, REPOSITORY_ID, choose_asset, newer_version,
 };
 pub use install::{
     CHECK_TIME_LIMIT, LEFTOVER_SUFFIX, Location, STAGING_NAME, Target, clean_leftovers, locate,
@@ -41,65 +45,95 @@ pub use version::Version;
 use github::{FetchError, GitHub};
 use install::{NoStaging, SwapError};
 
-/// A build that is published as a release archive, and so can install new versions.
+/// The kind of file a release holds for a system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Package {
+    /// The program itself (Windows).
+    Executable,
+    /// An AppImage (Linux).
+    AppImage,
+    /// A disk image holding `RustMusic.app` (macOS).
+    DiskImage,
+}
+
+impl Package {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Executable => "exe",
+            Self::AppImage => "AppImage",
+            Self::DiskImage => "dmg",
+        }
+    }
+}
+
+/// A build that is published as a release file, and so can install new versions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Build {
-    /// The target triple, as in the archive's name.
-    pub target: &'static str,
-    pub kind: ArchiveKind,
-    /// Where the program is in the archive, under its top folder.
-    pub program: &'static str,
+    /// The system, as in the file's name.
+    pub system: &'static str,
+    pub package: Package,
 }
 
 impl Build {
-    pub const WINDOWS: Self = Self {
-        target: "x86_64-pc-windows-msvc",
-        kind: ArchiveKind::Zip,
-        program: "rustmusic.exe",
+    pub const WINDOWS_X64: Self = Self {
+        system: "windows-x64",
+        package: Package::Executable,
     };
-    pub const LINUX: Self = Self {
-        target: "x86_64-unknown-linux-gnu",
-        kind: ArchiveKind::TarGz,
-        program: "rustmusic",
+    pub const LINUX_X64: Self = Self {
+        system: "linux-x64",
+        package: Package::AppImage,
     };
-    pub const MACOS: Self = Self {
-        target: "aarch64-apple-darwin",
-        kind: ArchiveKind::TarGz,
-        program: "RustMusic.app/Contents/MacOS/rustmusic",
+    pub const LINUX_ARM64: Self = Self {
+        system: "linux-arm64",
+        package: Package::AppImage,
     };
-    /// The application bundle in the macOS archive.
-    pub const MACOS_BUNDLE: &'static str = "RustMusic.app";
+    pub const MACOS_ARM64: Self = Self {
+        system: "macos-arm64",
+        package: Package::DiskImage,
+    };
+    pub const MACOS_X64: Self = Self {
+        system: "macos-x64",
+        package: Package::DiskImage,
+    };
+    /// The five published builds.
+    pub const ALL: [Self; 5] = [
+        Self::WINDOWS_X64,
+        Self::LINUX_X64,
+        Self::LINUX_ARM64,
+        Self::MACOS_ARM64,
+        Self::MACOS_X64,
+    ];
 
-    pub fn extension(&self) -> &'static str {
-        match self.kind {
-            ArchiveKind::Zip => "zip",
-            ArchiveKind::TarGz => "tar.gz",
-        }
-    }
-
-    /// The archive's top folder, `rustmusic-<tag>-<target>`.
-    pub fn top_folder(&self, tag: &str) -> String {
-        format!("rustmusic-{tag}-{}", self.target)
-    }
-
-    /// The archive's name, `rustmusic-<tag>-<target>.<extension>`.
+    /// The file's name in a release, `RustMusic-<tag>-<system>.<extension>`.
     pub fn asset_name(&self, tag: &str) -> String {
-        format!("{}.{}", self.top_folder(tag), self.extension())
+        format!(
+            "RustMusic-{tag}-{}.{}",
+            self.system,
+            self.package.extension()
+        )
     }
 }
 
 /// The build of this program, when it is one of the published ones.
 pub fn this_build() -> Option<Build> {
     if cfg!(all(windows, target_arch = "x86_64", target_env = "msvc")) {
-        Some(Build::WINDOWS)
+        Some(Build::WINDOWS_X64)
     } else if cfg!(all(
         target_os = "linux",
         target_arch = "x86_64",
         target_env = "gnu"
     )) {
-        Some(Build::LINUX)
+        Some(Build::LINUX_X64)
+    } else if cfg!(all(
+        target_os = "linux",
+        target_arch = "aarch64",
+        target_env = "gnu"
+    )) {
+        Some(Build::LINUX_ARM64)
     } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        Some(Build::MACOS)
+        Some(Build::MACOS_ARM64)
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        Some(Build::MACOS_X64)
     } else {
         None
     }
@@ -228,8 +262,10 @@ pub enum CannotInstall {
     Translocated,
     /// This build is not one of the published ones.
     OtherBuild,
-    /// The release has no archive for this build.
-    NoArchive,
+    /// A Linux program that was not started from its AppImage: there is no file to replace.
+    NotAppImage,
+    /// The release has no file for this build.
+    NoPackage,
     /// Another copy of the player is installing it.
     Busy,
 }
@@ -281,7 +317,11 @@ impl Outcome {
                     "{version} is available. This build of RustMusic cannot install it by \
                      itself."
                 ),
-                CannotInstall::NoArchive => {
+                CannotInstall::NotAppImage => format!(
+                    "{version} is available. This copy of RustMusic does not update itself: it \
+                     was not started from its AppImage."
+                ),
+                CannotInstall::NoPackage => {
                     format!("{version} is available, but not yet for this system. Try again later.")
                 }
                 CannotInstall::Busy => {
@@ -346,6 +386,20 @@ impl fmt::Display for Outcome {
 /// the end (call it from a background thread).
 pub fn check_and_install(config: &Config, progress: &dyn Fn(Progress)) -> Outcome {
     progress(Progress::Looking);
+    if config.build.map(|build| build.package) == Some(Package::AppImage) {
+        match install::running_program()
+            .map_err(|error| error.to_string())
+            .and_then(|program| appimage::this_appimage(&program))
+        {
+            Ok(path) => log::info!(
+                "updates: this copy runs from the AppImage {}",
+                path.display()
+            ),
+            Err(reason) => {
+                log::info!("updates: this copy does not run from an AppImage: {reason}");
+            }
+        }
+    }
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -388,9 +442,19 @@ pub fn check_and_install(config: &Config, progress: &dyn Fn(Progress)) -> Outcom
         Ok(program) => program,
         Err(error) => return failed(format!("the running program cannot be found: {error}")),
     };
+    // On Linux, the file to replace is the AppImage the program was started from, if any.
+    let appimage = (config.build.map(|build| build.package) == Some(Package::AppImage))
+        .then(|| appimage::this_appimage(&program));
     // A copy whose program an update already renamed (this copy earlier, or another one) sees
     // its own path as the leftover: it never updates that, it points at what replaced it.
-    if let Some(replacement) = replaced_by(&program, cfg!(target_os = "macos")) {
+    let replacement =
+        replaced_by(&program, cfg!(target_os = "macos")).or_else(|| match &appimage {
+            Some(Ok(path)) => replaced_by(path, false).or_else(|| {
+                appimage::replaced_since_start(path).then(|| Target::Executable(path.clone()))
+            }),
+            _ => None,
+        });
+    if let Some(replacement) = replacement {
         return if replacement.item().exists() {
             Outcome::Replaced {
                 restart: RestartPlan::of(&replacement),
@@ -406,12 +470,16 @@ pub fn check_and_install(config: &Config, progress: &dyn Fn(Progress)) -> Outcom
         return available(CannotInstall::OtherBuild);
     };
     let Some(asset) = choose_asset(&release, &build) else {
-        return available(CannotInstall::NoArchive);
+        return available(CannotInstall::NoPackage);
     };
 
-    let target = match locate(&program, cfg!(target_os = "macos")) {
-        Location::Found(target) => target,
-        Location::Translocated => return available(CannotInstall::Translocated),
+    let target = match appimage {
+        Some(Ok(path)) => Target::Executable(path),
+        Some(Err(_)) => return available(CannotInstall::NotAppImage),
+        None => match locate(&program, cfg!(target_os = "macos")) {
+            Location::Found(target) => target,
+            Location::Translocated => return available(CannotInstall::Translocated),
+        },
     };
     let Some(folder) = target.item().parent() else {
         return failed(format!("{} has no folder", target.item().display()));
@@ -432,85 +500,48 @@ pub fn check_and_install(config: &Config, progress: &dyn Fn(Progress)) -> Outcom
         }
     };
 
-    progress(Progress::Downloading(version));
-    let Some(sums_asset) = github::sums_asset(&release) else {
-        return failed(format!("the release has no {SUMS_FILE}"));
-    };
-    let sums = match runtime.block_on(github.download_small(sums_asset, github::MAX_SUMS_BYTES)) {
-        Ok(sums) => sums,
-        Err(error) => return failed(fetch_failure(SUMS_FILE, &error)),
-    };
-    let Some(expected) = std::str::from_utf8(&sums)
-        .ok()
-        .and_then(|sums| sum_for(sums, &asset.name))
-    else {
-        return failed(format!("{SUMS_FILE} has no sum for {}", asset.name));
-    };
-    let digest = match github::digest_sha256(asset.digest.as_deref()) {
-        Ok(digest) => digest,
+    // There is no other list of sums: without GitHub's digest, the file cannot be checked.
+    let expected = match github::digest_sha256(asset) {
+        Ok(expected) => expected,
         Err(error) => return failed(error),
     };
+    progress(Progress::Downloading(version));
     // The name was built from the release's tag, which is a plain version: a safe file name.
-    let archive = staging.path().join(&asset.name);
-    let actual = match runtime.block_on(github.download_archive(asset, &archive)) {
+    let download = staging.path().join(&asset.name);
+    let actual = match runtime.block_on(github.download_package(asset, &download)) {
         Ok(actual) => actual,
         Err(error) => return failed(fetch_failure(&asset.name, &error)),
     };
     if actual != expected {
         return failed(format!(
-            "the SHA-256 of {} is {}, but {SUMS_FILE} says {}",
-            asset.name,
-            github::to_hex(&actual),
-            github::to_hex(&expected)
-        ));
-    }
-    if let Some(digest) = digest
-        && digest != actual
-    {
-        return failed(format!(
             "the SHA-256 of {} is {}, but GitHub's digest says {}",
             asset.name,
             github::to_hex(&actual),
-            github::to_hex(&digest)
+            github::to_hex(&expected)
         ));
     }
     drop(github);
     drop(runtime);
 
     progress(Progress::Installing(version));
-    let unpacked = staging.path().join("new");
-    if let Err(error) = std::fs::create_dir(&unpacked) {
-        return failed(format!("cannot unpack the archive: {error}"));
-    }
-    let top = build.top_folder(&release.tag_name);
-    let (wanted, new_item, new_program) = match &target {
-        Target::Bundle { .. } => {
-            let bundle = unpacked.join(Build::MACOS_BUNDLE);
-            let program = bundle.join("Contents").join("MacOS").join("rustmusic");
-            (format!("{top}/{}", Build::MACOS_BUNDLE), bundle, program)
-        }
-        Target::Executable(_) => {
-            let name = build.program.rsplit('/').next().unwrap_or(build.program);
-            let program = unpacked.join(name);
-            (format!("{top}/{}", build.program), program.clone(), program)
-        }
+    let (new_item, new_program) = match build.package {
+        Package::Executable | Package::AppImage => (download.clone(), download.clone()),
+        Package::DiskImage => match copy_from_disk_image(&download, staging.path(), &target) {
+            Ok(copied) => copied,
+            Err(error) => return failed(error),
+        },
     };
-    let wanted = Wanted {
-        path: &wanted,
-        folder: matches!(target, Target::Bundle { .. }),
-    };
-    if let Err(error) = extract(build.kind, &archive, wanted, &unpacked, MAX_UNPACKED_BYTES) {
-        return failed(error.to_string());
-    }
-    if !new_program.is_file() {
-        return failed(format!("the archive does not hold {}", build.program));
-    }
     if let Err(error) = install::make_executable(&new_program) {
         return failed(format!(
             "the new program cannot be made executable: {error}"
         ));
     }
-    if let Err(error) = install::check_program(&new_program, version, CHECK_TIME_LIMIT) {
+    if let Err(error) = install::check_program(
+        &new_program,
+        version,
+        CHECK_TIME_LIMIT,
+        build.package == Package::AppImage,
+    ) {
         return failed(error);
     }
     match install::swap(target.item(), &new_item) {
@@ -525,12 +556,48 @@ pub fn check_and_install(config: &Config, progress: &dyn Fn(Progress)) -> Outcom
     drop(staging);
     log::info!(
         "RustMusic {version} installed in place of {}",
-        program.display()
+        target.item().display()
     );
     Outcome::Installed {
         version,
         restart: RestartPlan::of(&target),
     }
+}
+
+/// Copies the new version out of the downloaded disk image into `staging/new`: the whole
+/// bundle when a bundle is replaced, or only its program when the running program is not in
+/// a bundle. Returns the new item and the new program.
+fn copy_from_disk_image(
+    image: &Path,
+    staging: &Path,
+    target: &Target,
+) -> Result<(PathBuf, PathBuf), String> {
+    let new = staging.join("new");
+    std::fs::create_dir(&new).map_err(|error| format!("cannot make a staging folder: {error}"))?;
+    let in_bundle = Path::new(BUNDLE)
+        .join("Contents")
+        .join("MacOS")
+        .join("rustmusic");
+    let (wanted, item, program) = match target {
+        Target::Bundle { .. } => {
+            let bundle = new.join(BUNDLE);
+            let program = bundle.join("Contents").join("MacOS").join("rustmusic");
+            (PathBuf::from(BUNDLE), bundle, program)
+        }
+        Target::Executable(current) => {
+            let name = current.file_name().unwrap_or_else(|| "rustmusic".as_ref());
+            let program = new.join(name);
+            (in_bundle, program.clone(), program)
+        }
+    };
+    dmg::copy_out(image, &staging.join("mount"), &wanted, &item)?;
+    if !program.is_file() {
+        return Err(format!(
+            "the disk image does not hold {}",
+            Path::new(BUNDLE).join("Contents/MacOS/rustmusic").display()
+        ));
+    }
+    Ok((item, program))
 }
 
 /// A download that failed, for the report.
@@ -550,12 +617,28 @@ pub fn run_command_line() -> ExitCode {
 /// The line of the self-test about updates (no network is used).
 pub fn self_test_line() -> String {
     match this_build() {
+        Some(build) if build.package == Package::AppImage => {
+            match install::running_program()
+                .map_err(|error| error.to_string())
+                .and_then(|program| appimage::this_appimage(&program))
+            {
+                Ok(path) => format!(
+                    "updates: this AppImage can update itself (from the {} file): {}",
+                    build.asset_name("<version>"),
+                    path.display()
+                ),
+                Err(reason) => format!(
+                    "updates: this copy only reports new versions; it does not run from an \
+                     AppImage ({reason})"
+                ),
+            }
+        }
         Some(build) => format!(
-            "updates: this build can update itself (from the {} archive)",
-            build.target
+            "updates: this build can update itself (from the {} file)",
+            build.asset_name("<version>")
         ),
         None => format!(
-            "updates: this build ({}-{}) only reports new versions; it has no release archive",
+            "updates: this build ({}-{}) only reports new versions; it has no release file",
             std::env::consts::ARCH,
             std::env::consts::OS
         ),
@@ -573,8 +656,16 @@ pub fn clean_leftovers_in_background() {
             let Ok(program) = install::running_program() else {
                 return;
             };
-            let Location::Found(target) = locate(&program, cfg!(target_os = "macos")) else {
-                return;
+            // The AppImage this program was started from is what an update replaces on Linux.
+            let target = match appimage::this_appimage(&program) {
+                Ok(path) if cfg!(target_os = "linux") => {
+                    appimage::remember_at_start(&path);
+                    Target::Executable(path)
+                }
+                _ => match locate(&program, cfg!(target_os = "macos")) {
+                    Location::Found(target) => target,
+                    Location::Translocated => return,
+                },
             };
             // An update replaced the program when its leftover is there: on Windows the shell is
             // told to read the new program again (its icon), and a stale cached name is dropped.
@@ -633,22 +724,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn archive_names_follow_the_release_workflow() {
+    fn file_names_follow_the_release_workflow() {
+        let names: Vec<String> = Build::ALL
+            .iter()
+            .map(|build| build.asset_name("5.5.0"))
+            .collect();
         assert_eq!(
-            Build::WINDOWS.asset_name("5.4.0"),
-            "rustmusic-5.4.0-x86_64-pc-windows-msvc.zip"
+            names,
+            [
+                "RustMusic-5.5.0-windows-x64.exe",
+                "RustMusic-5.5.0-linux-x64.AppImage",
+                "RustMusic-5.5.0-linux-arm64.AppImage",
+                "RustMusic-5.5.0-macos-arm64.dmg",
+                "RustMusic-5.5.0-macos-x64.dmg",
+            ]
         );
+    }
+
+    #[test]
+    fn a_copy_that_is_not_its_appimage_says_so() {
+        let outcome = Outcome::Available {
+            version: Version::new(5, 5, 0),
+            reason: CannotInstall::NotAppImage,
+        };
         assert_eq!(
-            Build::LINUX.asset_name("5.4.0"),
-            "rustmusic-5.4.0-x86_64-unknown-linux-gnu.tar.gz"
+            outcome.text(),
+            "5.5.0 is available. This copy of RustMusic does not update itself: it was not \
+             started from its AppImage."
         );
+        assert_eq!(outcome.exit_code(), 1);
+        let none = Outcome::Available {
+            version: Version::new(5, 5, 0),
+            reason: CannotInstall::NoPackage,
+        };
         assert_eq!(
-            Build::MACOS.asset_name("5.4.0"),
-            "rustmusic-5.4.0-aarch64-apple-darwin.tar.gz"
-        );
-        assert_eq!(
-            Build::MACOS.top_folder("5.4.0"),
-            "rustmusic-5.4.0-aarch64-apple-darwin"
+            none.text(),
+            "5.5.0 is available, but not yet for this system. Try again later."
         );
     }
 
@@ -720,7 +831,11 @@ mod tests {
     fn the_self_test_says_whether_this_build_updates_itself() {
         let line = self_test_line();
         match this_build() {
-            Some(build) => assert!(line.contains(build.target), "{line}"),
+            // The tests do not run from an AppImage.
+            Some(build) if build.package == Package::AppImage => {
+                assert!(line.contains("does not run from an AppImage"), "{line}");
+            }
+            Some(build) => assert!(line.contains(&build.asset_name("<version>")), "{line}"),
             None => assert!(line.contains("only reports"), "{line}"),
         }
     }

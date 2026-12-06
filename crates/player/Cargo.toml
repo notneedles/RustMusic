@@ -48,9 +48,6 @@ directories.workspace = true
 dunce.workspace = true
 eframe = { workspace = true, features = ["persistence"] }
 env_logger.workspace = true
-# The Deflate decoder, in pure Rust: gzip for the tar archives of updates, and the backend of
-# zip's Deflate on Windows.
-flate2.workspace = true
 image = { workspace = true, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 log.workspace = true
 lofty.workspace = true
@@ -78,12 +75,6 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Registry",
     "Win32_UI_Shell",
 ] }
-# The release archive of Windows is a zip file.
-zip.workspace = true
-
-# The release archives of Linux and macOS are tar.gz files.
-[target.'cfg(not(windows))'.dependencies]
-tar.workspace = true
 
 # The media controls on Linux and the BSDs use MPRIS over D-Bus (pure Rust, no libdbus).
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
@@ -98,11 +89,8 @@ winresource.workspace = true
 [dev-dependencies]
 egui_kittest = { workspace = true, features = ["eframe", "wgpu"] }
 egui_system_font_provider.workspace = true
-# Both archive formats are tested on every system.
-tar.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 wiremock.workspace = true
-zip.workspace = true
 
 [lints.clippy]
 expect_used = "deny"

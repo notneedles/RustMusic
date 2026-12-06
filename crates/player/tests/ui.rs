@@ -1667,6 +1667,11 @@ fn a_version_that_was_not_installed_is_announced_once() {
         ("translocated", available(CannotInstall::Translocated), true),
         ("other build", available(CannotInstall::OtherBuild), true),
         (
+            "not its AppImage",
+            available(CannotInstall::NotAppImage),
+            true,
+        ),
+        (
             "failed",
             UpdateEvent::Finished(Outcome::Failed {
                 version: Version::new(9, 9, 9),
@@ -1675,7 +1680,11 @@ fn a_version_that_was_not_installed_is_announced_once() {
             true,
         ),
         ("busy", available(CannotInstall::Busy), false),
-        ("no archive", available(CannotInstall::NoArchive), false),
+        (
+            "no file for this system",
+            available(CannotInstall::NoPackage),
+            false,
+        ),
         (
             "offline",
             UpdateEvent::Finished(Outcome::CouldNotCheck {
