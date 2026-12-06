@@ -70,6 +70,13 @@ const PAGE_TOP: i8 = 22;
 const DETAIL_SPACE: i8 = 6;
 /// Widest the search page's field gets.
 const SEARCH_FIELD_MAX: f32 = 720.0;
+/// The hint of the search field.
+const SEARCH_HINT: &str = "Artists, albums and tracks";
+/// Size of the search field's magnifier, its room from the field's left side, and the gap
+/// between it and the text.
+const SEARCH_ICON: f32 = 20.0;
+const SEARCH_PADDING: f32 = 16.0;
+const SEARCH_GAP: f32 = 10.0;
 /// Height of the search page's field.
 const SEARCH_FIELD_HEIGHT: f32 = 48.0;
 /// Room left under the last row of every page, so that it can be scrolled out from under the
@@ -1948,7 +1955,9 @@ impl PlayerApp {
     }
 
     /// The search page's field: large and fully rounded, with a magnifier, and a cross that
-    /// empties it once it has text. It takes the keyboard focus when the page opens.
+    /// empties it once it has text. The magnifier and the text (or the hint) sit together in
+    /// the middle of the field while they fit, and from its left side when they do not. A click
+    /// anywhere on the field focuses it. It takes the keyboard focus when the page opens.
     fn search_field(&mut self, ui: &mut Ui) {
         let palette = widgets::palette(ui);
         // On the light page the field is the light grey of the panels, on the dark one a
@@ -1961,40 +1970,72 @@ impl PlayerApp {
         let width = ui.available_width().min(SEARCH_FIELD_MAX);
         let (rect, _) = ui.allocate_exact_size(vec2(width, SEARCH_FIELD_HEIGHT), Sense::hover());
         let radius = CornerRadius::same((SEARCH_FIELD_HEIGHT / 2.0) as u8);
-        let painter = ui.painter();
-        painter.rect_filled(rect, radius, fill);
-        let icon =
-            Rect::from_center_size(pos2(rect.left() + 26.0, rect.center().y), Vec2::splat(20.0));
-        widgets::paint_icon(painter, icon, Icon::Search, palette.weak_text);
+        ui.painter().rect_filled(rect, radius, fill);
         let has_text = !self.search.is_empty();
         let clear_room = if has_text { 44.0 } else { 16.0 };
+        // The text, or the hint while there is none (egui paints the hint in the body font).
+        let text_font = font(Weight::Regular, 17.0);
+        let shown_width = if has_text {
+            line_width(ui, &self.search, text_font.clone())
+        } else {
+            line_width(ui, SEARCH_HINT, egui::TextStyle::Body.resolve(ui.style()))
+        };
+        let group_left = search_group_left(
+            rect.left(),
+            rect.right(),
+            clear_room,
+            SEARCH_ICON + SEARCH_GAP + shown_width,
+        );
+        let icon = Rect::from_min_size(
+            pos2(group_left, rect.center().y - SEARCH_ICON / 2.0),
+            Vec2::splat(SEARCH_ICON),
+        );
+        widgets::paint_icon(ui.painter(), icon, Icon::Search, palette.weak_text);
         let field_rect = Rect::from_min_max(
-            pos2(icon.right() + 10.0, rect.top()),
+            pos2(icon.right() + SEARCH_GAP, rect.top()),
             pos2(rect.right() - clear_room, rect.bottom()),
         );
+        // The whole field takes clicks (the magnifier and the room on both sides); the text
+        // edit and the cross, added after it, are on top of it where they are.
+        let field_id = Id::unique("search-field");
+        let room = ui.interact(rect, Id::unique("search-field-room"), Sense::click());
+        if room.hovered() {
+            ui.set_cursor_icon(egui::CursorIcon::Text);
+        }
+        if room.clicked() {
+            self.focus_search = true;
+        }
         let mut clear = false;
+        let mut text_rect = None;
         ui.scope_builder(
             UiBuilder::new()
                 .max_rect(field_rect)
                 .layout(Layout::left_to_right(Align::Center)),
             |ui| {
-                let field = ui.add(
-                    egui::TextEdit::singleline(&mut self.search)
-                        .id(Id::unique("search-field"))
-                        .hint_text("Artists, albums and tracks")
-                        .font(font(Weight::Regular, 17.0))
-                        // The text sits at the top of the space inside this margin: the top
-                        // margin centres it on the field (with a custom frame, the margin
-                        // belongs to the frame).
-                        .frame(egui::Frame::NONE.inner_margin(Margin {
-                            left: 0,
-                            right: 0,
-                            top: 13,
-                            bottom: 0,
-                        }))
-                        .desired_width(field_rect.width())
-                        .min_size(vec2(0.0, SEARCH_FIELD_HEIGHT)),
-                );
+                let output = egui::TextEdit::singleline(&mut self.search)
+                    .id(field_id)
+                    .hint_text(SEARCH_HINT)
+                    .font(text_font)
+                    // The text sits at the top of the space inside this margin: the top margin
+                    // centres it on the field (with a custom frame, the margin belongs to the
+                    // frame). The hint is in a smaller font, so it needs a little more.
+                    .frame(egui::Frame::NONE.inner_margin(Margin {
+                        left: 0,
+                        right: 0,
+                        top: if has_text { 13 } else { 15 },
+                        bottom: 0,
+                    }))
+                    .desired_width(field_rect.width())
+                    .min_size(vec2(0.0, SEARCH_FIELD_HEIGHT))
+                    .show(ui);
+                let field = output.response;
+                if has_text {
+                    text_rect = Some(Rect::from_min_size(output.galley_pos, output.galley.size()));
+                }
+                if field.changed() {
+                    // The group is laid out before the text changes: centre it again.
+                    ui.ctx().request_repaint();
+                }
                 if self.focus_search {
                     field.request_focus();
                     self.focus_search = false;
@@ -2009,6 +2050,16 @@ impl PlayerApp {
                 }
             },
         );
+        self.search_field_geometry = Some(SearchFieldGeometry {
+            field: rect,
+            magnifier: icon,
+            text: text_rect.unwrap_or_else(|| {
+                Rect::from_min_size(
+                    pos2(field_rect.left(), rect.top()),
+                    vec2(shown_width, rect.height()),
+                )
+            }),
+        });
         if has_text {
             let clear_rect = Rect::from_center_size(
                 pos2(rect.right() - 26.0, rect.center().y),
@@ -2696,8 +2747,58 @@ fn group_hairline(ui: &mut Ui, palette: &Palette) {
     ui.add_space(4.0);
 }
 
+/// Where the search field's group (the magnifier, the gap and the text, `group` wide) starts,
+/// in a field from `left` to `right` whose last `right_room` points are kept for its cross: in
+/// the middle of the whole field when it fits there, else in the middle of the room left by
+/// the cross, else at the field's left padding (the text then scrolls as it always has).
+fn search_group_left(left: f32, right: f32, right_room: f32, group: f32) -> f32 {
+    let free_left = left + SEARCH_PADDING;
+    let free_right = right - right_room;
+    let centred = (left + right) / 2.0 - group / 2.0;
+    if centred >= free_left && centred + group <= free_right {
+        return centred;
+    }
+    let centred_in_room = (free_left + free_right) / 2.0 - group / 2.0;
+    if centred_in_room >= free_left {
+        return centred_in_room;
+    }
+    free_left
+}
+
+/// The width of `text` on one line in `font`, trailing spaces included (as a text edit lays
+/// it out).
+fn line_width(ui: &Ui, text: &str, font: FontId) -> f32 {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, Color32::WHITE);
+    job.keep_trailing_whitespace = true;
+    ui.painter().layout_job(job).size().x
+}
+
+/// Where the search field and its parts were drawn in the last frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SearchFieldGeometry {
+    /// The whole rounded field.
+    pub field: Rect,
+    pub magnifier: Rect,
+    /// The typed text where egui painted it, or the hint where it starts (its width measured).
+    pub text: Rect,
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_search_group_is_centred_while_it_fits() {
+        // A field from 0 to 700 without a cross: a group of 300 goes in the middle.
+        assert_eq!(search_group_left(0.0, 700.0, 16.0, 300.0), 200.0);
+        // With the cross's 44 points kept, it still fits in the middle of the whole field.
+        assert_eq!(search_group_left(0.0, 700.0, 44.0, 300.0), 200.0);
+        // Wider: the middle of the whole field would touch the cross, so the middle of the
+        // room left of it (16 to 656).
+        assert_eq!(search_group_left(0.0, 700.0, 44.0, 620.0), 26.0);
+        // Too wide even for that: from the left padding.
+        assert_eq!(search_group_left(0.0, 700.0, 44.0, 660.0), 16.0);
+        assert_eq!(search_group_left(0.0, 700.0, 16.0, 2000.0), 16.0);
+    }
+
     use super::*;
 
     #[test]

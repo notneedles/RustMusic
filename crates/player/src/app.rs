@@ -360,6 +360,8 @@ pub struct PlayerApp {
     pub(crate) page_area: Option<egui::Rect>,
     pub(crate) page_margin: f32,
     pub(crate) page_scroll_rect: Option<egui::Rect>,
+    /// Where the search field and its parts were drawn in the last frame, on the search page.
+    pub(crate) search_field_geometry: Option<crate::pages::SearchFieldGeometry>,
     /// Where the album page's cover or the artist page's picture was in the last frame.
     pub(crate) detail_picture: Option<egui::Rect>,
     /// Whether the player's seek line was under the pointer (or dragged) in the last frame,
@@ -479,6 +481,7 @@ impl PlayerApp {
             page_area: None,
             page_margin: 0.0,
             page_scroll_rect: None,
+            search_field_geometry: None,
             detail_picture: None,
             seek_line_active: false,
             hovered_player_link: None,
@@ -667,6 +670,12 @@ impl PlayerApp {
     /// The label of the player's link (artist or album) under the pointer in the last frame.
     pub fn hovered_player_link(&self) -> Option<&str> {
         self.hovered_player_link.as_deref()
+    }
+
+    /// Where the search field, its magnifier and its text were drawn in the last frame, on the
+    /// search page.
+    pub fn search_field_geometry(&self) -> Option<crate::pages::SearchFieldGeometry> {
+        self.search_field_geometry
     }
 
     /// Where the queue panel was drawn in the last frame, if it is open.
@@ -1418,6 +1427,7 @@ impl PlayerApp {
         self.queue_rect = None;
         self.page_area = None;
         self.page_scroll_rect = None;
+        self.search_field_geometry = None;
         self.detail_picture = None;
         if self.library.is_none() && self.loader.is_none() {
             self.welcome(ui);

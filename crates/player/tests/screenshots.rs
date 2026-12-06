@@ -393,6 +393,13 @@ fn screenshots() {
     harness.hover_at(second.center());
     harness.run_ok();
     save(&mut harness, "40-album-rows-2x");
+    // The search field at twice the pixels, empty and with a text.
+    click(&mut harness, "Search");
+    settle(&mut harness, |app| app.page() == &Page::Search);
+    save(&mut harness, "40b-search-2x");
+    harness.get_by_role(Role::TextInput).type_text("night");
+    settle(&mut harness, |app| app.search_text() == "night");
+    save(&mut harness, "40c-search-typed-2x");
     drop(harness);
 
     // The light theme, while playing.
