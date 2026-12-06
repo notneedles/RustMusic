@@ -60,6 +60,8 @@ pub struct AppOptions {
     /// Whether the Discord program may be told what is playing (the real program only; never
     /// the tests, the self-test or the screenshots, whatever the settings say).
     pub discord_allowed: bool,
+    /// Override Flacora's data folder (tests); the platform's usual folder when `None`.
+    pub flacora_home: Option<PathBuf>,
 }
 
 impl AppOptions {
@@ -76,6 +78,7 @@ impl AppOptions {
             scan_timing: ScanTiming::default(),
             updates_allowed: true,
             discord_allowed: true,
+            flacora_home: None,
         }
     }
 }
@@ -90,6 +93,8 @@ pub enum Page {
     Albums,
     Artists,
     Tracks,
+    /// Flacora's downloader, catalogs, history and extensions in one page.
+    Flacora,
     Settings,
     /// The search field and what it finds.
     Search,
@@ -322,6 +327,7 @@ pub struct PlayerApp {
     pub(crate) history: Vec<Page>,
     pub(crate) search: String,
     pub(crate) search_cache: Option<(String, Arc<SearchResult>)>,
+    pub(crate) flacora: crate::flacora::FlacoraState,
     pub(crate) track_sort: TrackSort,
     pub(crate) sorted: Option<(TrackSort, Arc<Vec<usize>>)>,
     pub(crate) selection: Option<(ListId, usize)>,
@@ -441,6 +447,11 @@ impl PlayerApp {
             .queue_file
             .as_deref()
             .and_then(SavedQueue::load);
+        let flacora = crate::flacora::FlacoraState::new(
+            ctx,
+            options.flacora_home,
+            settings.music_folder.clone(),
+        );
         let mut app = Self {
             ctx: ctx.clone(),
             paths: options.paths,
@@ -461,6 +472,7 @@ impl PlayerApp {
             history: Vec::new(),
             search: String::new(),
             search_cache: None,
+            flacora,
             track_sort: TrackSort::default(),
             sorted: None,
             selection: None,
@@ -537,6 +549,11 @@ impl PlayerApp {
     }
 
     /// Whether a scan is running.
+    /// Flacora's state (the page, tests and background integration).
+    pub fn flacora(&self) -> &crate::flacora::FlacoraState {
+        &self.flacora
+    }
+
     pub fn is_scanning(&self) -> bool {
         self.loader.is_some()
     }
@@ -862,7 +879,8 @@ impl PlayerApp {
 
     /// Makes `folder` the music folder and scans it.
     pub fn set_music_folder(&mut self, folder: PathBuf) {
-        self.settings.music_folder = Some(folder);
+        self.settings.music_folder = Some(folder.clone());
+        self.flacora.app.sync_music_folder(Some(folder));
         self.save_settings();
         self.library = None;
         self.search_cache = None;
@@ -1183,6 +1201,14 @@ impl PlayerApp {
     /// update check and its result, what the system's media panel shows, and saving the queue. It reads no input and no input time
     /// (while the window is hidden, both are those of the last frame shown).
     pub fn tick(&mut self, ctx: &egui::Context) {
+        self.flacora.poll();
+        self.flacora
+            .sync_music_folder(self.settings.music_folder.clone());
+        if std::mem::take(&mut self.flacora.music_changed)
+            && self.flacora.app.settings.use_music_folder
+        {
+            self.scan_requested();
+        }
         self.handle_loader();
         if self
             .watcher
@@ -1209,6 +1235,26 @@ impl PlayerApp {
             }
         }
         self.playback.tick();
+        let dropped: Vec<PathBuf> = ctx.input(|input| {
+            let in_flacora = matches!(self.page, Page::Flacora);
+            input
+                .raw
+                .dropped_files
+                .iter()
+                .filter_map(|file| Some(file.path().to_path_buf()))
+                .filter(|path| {
+                    in_flacora
+                        || path.extension().is_some_and(|extension| {
+                            flacora::store::PACKAGE_EXTENSIONS
+                                .iter()
+                                .any(|accepted| extension.eq_ignore_ascii_case(accepted))
+                        })
+                })
+                .collect()
+        });
+        if !dropped.is_empty() {
+            self.flacora.app.install_files(&dropped);
+        }
         // Shown (with the time they appear) on the next frame drawn.
         self.pending_notices.extend(self.playback.take_notices());
         self.update_discord(ctx);
@@ -1447,9 +1493,12 @@ impl PlayerApp {
         self.page_scroll_rect = None;
         self.search_field_geometry = None;
         self.detail_picture = None;
-        if self.library.is_none() && self.loader.is_none() {
+        if self.library.is_none() && self.loader.is_none() && !matches!(self.page, Page::Flacora) {
             self.welcome(ui);
         } else {
+            if matches!(self.page, Page::Flacora) {
+                self.flacora.select_visible();
+            }
             self.sidebar(ui);
             if self.show_queue {
                 self.queue_panel(ui);

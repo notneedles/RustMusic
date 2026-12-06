@@ -471,6 +471,10 @@ impl PlayerApp {
                     if nav_item(ui, Icon::Home, "Home", is_selected(&Page::Home)).clicked() {
                         open = Some(Page::Home);
                     }
+                    if nav_item(ui, Icon::Flacora, "Flacora", is_selected(&Page::Flacora)).clicked()
+                    {
+                        open = Some(Page::Flacora);
+                    }
                     ui.add_space(18.0);
                     ui.horizontal(|ui| {
                         ui.add_space(12.0);
@@ -545,6 +549,10 @@ impl PlayerApp {
                     ui.add_space(10.0);
                 }
                 let Some(library) = self.library.clone() else {
+                    if matches!(self.page, Page::Flacora) {
+                        self.flacora_page(ui);
+                        return;
+                    }
                     ui.add_space(40.0);
                     ui.vertical_centered(|ui| {
                         ui.label(
@@ -567,6 +575,7 @@ impl PlayerApp {
                     }
                     Page::Artists => self.artists_page(ui, &library),
                     Page::Tracks => self.tracks_page(ui, &library),
+                    Page::Flacora => self.flacora_page(ui),
                     Page::Settings => self.settings_page(ui, &library),
                     Page::Search => self.search_page(ui, &library),
                     Page::Album(id) => self.album_page(ui, &library, &id),
@@ -582,7 +591,7 @@ impl PlayerApp {
     /// become padding inside it, so its bar is at the edge of the page, clear of the rows), and
     /// on a detail page also up to the top of the page area (with no fade at the top, where
     /// nothing is above). Returns the reach, the padding and whether it is a detail page.
-    fn page_reach(&self) -> (Margin, Margin, bool) {
+    pub(crate) fn page_reach(&self) -> (Margin, Margin, bool) {
         let side = self.page_margin.round() as i8;
         let detail = matches!(self.page, Page::Album(_) | Page::Artist(_));
         let up = if detail { PAGE_TOP } else { 0 };
@@ -613,6 +622,7 @@ impl PlayerApp {
             Page::Albums => "Albums",
             Page::Artists => "Artists",
             Page::Tracks => "Tracks",
+            Page::Flacora => "Flacora",
             Page::Settings => "Settings",
             Page::Search => "Search",
             Page::Album(_) | Page::Artist(_) => "",
@@ -2802,7 +2812,12 @@ fn empty_message(ui: &mut Ui, text: &str) {
 }
 
 /// A group of settings as on a phone: a small grey title over a rounded card.
-fn settings_group(ui: &mut Ui, palette: &Palette, title: &str, add: impl FnOnce(&mut Ui)) {
+pub(crate) fn settings_group(
+    ui: &mut Ui,
+    palette: &Palette,
+    title: &str,
+    add: impl FnOnce(&mut Ui),
+) {
     ui.horizontal(|ui| {
         ui.add_space(14.0);
         widgets::caption(ui, title);

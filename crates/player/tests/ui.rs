@@ -80,7 +80,7 @@ fn harness_with(
         .allow_missing_glyphs()
         .build_eframe(move |cc| {
             let mut options = AppOptions {
-                paths,
+                paths: paths.clone(),
                 output: Box::new(output),
                 music_folder: None,
                 picker_start: Some(picker_start),
@@ -90,6 +90,16 @@ fn harness_with(
                 scan_timing: ScanTiming::default(),
                 updates_allowed: false,
                 discord_allowed: false,
+                flacora_home: Some(
+                    fixture
+                        .paths
+                        .settings_file
+                        .as_ref()
+                        .unwrap()
+                        .parent()
+                        .unwrap()
+                        .join("flacora"),
+                ),
             };
             configure(&mut options);
             PlayerApp::new(&cc.egui_ctx, options)
@@ -665,6 +675,40 @@ fn every_track_row_has_its_more_button_without_hovering() {
     button(&harness, "Aurora Fields").click();
     harness.run_ok();
     button(&harness, "More options for Demo Take 3");
+}
+
+#[test]
+fn flacora_opens_all_its_sections_in_the_rustmusic_window() {
+    let (_fixture, mut harness, _log) = loaded();
+    open_page(&mut harness, "Flacora");
+    assert_eq!(harness.state().page(), &Page::Flacora);
+    wait_for(&mut harness, "Flacora's extensions and history", |app| {
+        app.flacora().app.loaded
+    });
+    for section in ["Downloads", "Catalog", "Library", "Extensions", "Settings"] {
+        button(&harness, section).click();
+        harness.run_ok();
+        assert_eq!(harness.state().flacora().section.label(), section);
+    }
+    harness.get_by_label("Use RustMusic's Music Folder");
+    button(&harness, "Extensions").click();
+    harness.run_ok();
+    harness
+        .get_by_label("No extensions installed. Choose Install Extension or drop a .fext package.");
+}
+
+#[test]
+fn flacora_works_before_choosing_a_music_folder() {
+    let fixture = fixture();
+    let (output, _log) = FakeOutput::with_log();
+    let mut harness = make_harness(&fixture, output);
+    button(&harness, "Flacora").click();
+    harness.run_ok();
+    assert_eq!(harness.state().page(), &Page::Flacora);
+    wait_for(&mut harness, "Flacora's initial load", |app| {
+        app.flacora().app.loaded
+    });
+    harness.get_by_label("Paste Track or Collection Links…");
 }
 
 #[test]

@@ -6,6 +6,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 uses version numbers of the form `MAJOR.MINOR.PATCH`. Versions before 3.0.0 were development
 versions without a changelog.
 
+## [6.0.0] - 2026-12-06
+
+Flacora is now built into RustMusic as a full page of its own. Download lossless music, browse
+catalogs, inspect your download history and manage extensions without leaving the player.
+The server, its routes and its answers are unchanged.
+
+### Added
+
+- **Flacora**, a complete lossless downloader page inside RustMusic: paste track or collection
+  links, let installed extensions handle the download, and play the result without leaving the
+  window. Five sections in one page:
+  - **Downloads**: paste links, pick a service and quality, monitor the queue (active,
+    choosing, failed, done), retry or cancel jobs, show or hide each job's log, and play or
+    reveal a finished file.
+  - **Catalog**: search or browse the catalogs of installed providers, open collections,
+    select tracks and send them to Downloads in one click.
+  - **Library**: the full download history, searchable and filterable by service or sort
+    order; play, inspect (sample rate, bit depth, tags), re-download or remove any entry;
+    export to CSV or JSON.
+  - **Extensions**: install `.fext` packages by picking them or dropping them anywhere in the
+    window, check status, check for updates, open the data folder, configure per-extension
+    options and remove extensions.
+  - **Settings**: download folder (or link it to RustMusic's music folder so new files appear
+    automatically), file naming, folder layout, concurrent jobs, FFmpeg and CloakBrowser
+    helpers, and a link to Flacora's shared data folder.
+- **Flacora** in the sidebar, between Home and the Library section.
+- Dropped `.fext` packages anywhere in the window are installed directly into Flacora.
+- Files downloaded through Flacora into RustMusic's music folder trigger the automatic scan
+  and appear in the library at once.
+
+### Changed
+
+- The version jumps from 5.x to 6.0.0 because this release adds a major new feature
+  (the integrated Flacora page) and a new dependency on the Flacora library.
+
+The settings file of 5.5.1 is read as it is; Flacora starts with its own defaults.
+
 ## [5.5.1] - 2026-12-06
 
 The search field's magnifier and text start at the left of the field again. The server, its
@@ -648,6 +685,7 @@ albums and artists stay the ones of the 2.x versions, but several answers change
   (`RUSTMUSIC_HOST`) to serve other host names.
 - `GET /` returns a different welcome message and a `version` field.
 
+[6.0.0]: https://github.com/notneedles/RustMusic/releases/tag/6.0.0
 [5.5.1]: https://github.com/notneedles/RustMusic/releases/tag/5.5.1
 [5.5.0]: https://github.com/notneedles/RustMusic/releases/tag/5.5.0
 [5.4.2]: https://github.com/notneedles/RustMusic/releases/tag/5.4.2

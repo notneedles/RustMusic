@@ -61,6 +61,15 @@ fn hidden_app() -> Hidden {
             scan_timing: ScanTiming::default(),
             updates_allowed: false,
             discord_allowed: false,
+            flacora_home: Some(
+                paths
+                    .settings_file
+                    .as_ref()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .join("flacora"),
+            ),
         },
     );
     let deadline = Instant::now() + Duration::from_secs(30);

@@ -31,6 +31,8 @@ pub enum Icon {
     Settings,
     Rescan,
     Note,
+    Flacora,
+    Download,
     Folder,
     Up,
     Search,
@@ -244,6 +246,35 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 &[(0.58, 0.1), (0.8, 0.22), (0.6, 0.38)],
                 color,
             );
+        }
+        Icon::Flacora => {
+            // Three descending bars over a small note: Flacora's download workflow, not a
+            // pasted-in logo, so it also works at the sidebar's small size.
+            bar(painter, rect, 0.2, 0.17, 0.15, 0.5, color);
+            bar(painter, rect, 0.43, 0.3, 0.15, 0.52, color);
+            bar(painter, rect, 0.66, 0.43, 0.15, 0.4, color);
+            polyline(
+                painter,
+                rect,
+                &[(0.35, 0.7), (0.51, 0.87), (0.82, 0.16)],
+                stroke,
+            );
+            polygon(
+                painter,
+                rect,
+                &[(0.67, 0.15), (0.88, 0.15), (0.88, 0.36)],
+                color,
+            );
+        }
+        Icon::Download => {
+            polyline(painter, rect, &[(0.5, 0.14), (0.5, 0.68)], stroke);
+            polyline(
+                painter,
+                rect,
+                &[(0.29, 0.46), (0.5, 0.69), (0.71, 0.46)],
+                stroke,
+            );
+            polyline(painter, rect, &[(0.15, 0.84), (0.85, 0.84)], stroke);
         }
         Icon::Note => {
             painter.circle_filled(at(rect, 0.38, 0.72), rect.width() * 0.13, color);

@@ -86,7 +86,7 @@ fn make_harness_at(
             PlayerApp::new(
                 &cc.egui_ctx,
                 AppOptions {
-                    paths,
+                    paths: paths.clone(),
                     output: Box::new(output),
                     music_folder: None,
                     picker_start: Some(picker_start),
@@ -96,6 +96,15 @@ fn make_harness_at(
                     scan_timing: rustmusic_player::watcher::ScanTiming::default(),
                     updates_allowed: false,
                     discord_allowed: false,
+                    flacora_home: Some(
+                        paths
+                            .settings_file
+                            .as_ref()
+                            .unwrap()
+                            .parent()
+                            .unwrap()
+                            .join("flacora"),
+                    ),
                 },
             )
         })

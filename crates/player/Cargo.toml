@@ -48,11 +48,13 @@ directories.workspace = true
 dunce.workspace = true
 eframe = { workspace = true, features = ["persistence"] }
 env_logger.workspace = true
+flacora.workspace = true
 image = { workspace = true, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 log.workspace = true
 lofty.workspace = true
 notify.workspace = true
 reqwest.workspace = true
+rfd.workspace = true
 rodio = { workspace = true, features = ["playback", "symphonia-all"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -79,6 +81,7 @@ windows-sys = { workspace = true, features = [
 # The media controls on Linux and the BSDs use MPRIS over D-Bus (pure Rust, no libdbus).
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 zbus.workspace = true
+rfd = { workspace = true, features = ["xdg-portal", "wayland"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true

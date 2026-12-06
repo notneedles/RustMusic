@@ -3,6 +3,10 @@
 //! covers and the online client). The same program also runs the HTTP server, `rustmusic
 //! --server` (the `rustmusic-server` library), so that a release is one file per system.
 //!
+//! The Flacora download center is the sibling `Flacora` source tree: set its path in the
+//! workspace dependency when building from another checkout. It shares Flacora's extension
+//! packages, settings and download history; downloaded audio can play without leaving the page.
+//!
 //! The binary (`src/main.rs`) calls [`run`]; tests build a [`PlayerApp`] on their own context
 //! with a fake audio output.
 
@@ -25,6 +29,7 @@ pub mod cover_store;
 pub mod covers;
 pub mod discord;
 pub mod fixture;
+pub mod flacora;
 pub mod folder_picker;
 pub mod formats;
 pub mod layout;

@@ -33,6 +33,7 @@ GitHub shows the SHA-256 checksum of each file on that page.
 
 - [Download and run](#download-and-run)
 - [Using the player](#using-the-player)
+- [Flacora](#flacora)
 - [Audio formats](#audio-formats)
 - [Covers and online extras](#covers-and-online-extras)
 - [Updates](#updates)
@@ -428,6 +429,34 @@ longer in the folder are left out of the queue. If the track that was playing is
 tracks that were to come after it are kept, with none playing: press play to start the first
 of them. The queue is saved when the track or the queue changes, when you pause, every few
 seconds while music plays, and when the window closes.
+
+## Flacora
+
+The **Flacora** entry in the left sidebar opens the integrated download center. It uses the real
+[Flacora](https://github.com/spotbye/Flacora) engine rather than opening a separate program, in a
+page styled like the rest of RustMusic. Five tabs inside the page bring together:
+
+- **Downloads**: paste one or more track or collection links, choose a compatible extension and
+  follow, pause, retry or cancel the download queue. Resolved tracks ask which available service
+  to use. Completed files can play in RustMusic immediately.
+- **Catalog**: choose an installed metadata provider, search or paste a music page, browse its
+  home feed and send selected tracks to Downloads.
+- **Library**: search and sort download history, play or reveal files, inspect FLAC metadata,
+  apply lyrics or metadata extensions, export the list and download items again.
+- **Extensions**: install `.fext` packages with the file chooser or by dropping them on the
+  window, configure them and check their health and available versions. Install providers from
+  [Rentry](https://rentry.org/flacora); services are not built into the program without packages.
+- **Settings**: choose the output and filename/folder layouts, default providers, automatic
+  tagging, download concurrency and helper/storage settings.
+
+The theme follows RustMusic's light or dark setting. Flacora's extensions, preferences and history
+are shared with standalone Flacora in its normal per-user data folder. Downloads default to
+`Music/Flacora`. Enable **Use RustMusic's Music Folder** under Flacora Settings to place new
+tracks straight into the player's current library (its normal folder watcher then discovers them).
+
+Flacora only downloads content your installed extensions and their services permit. Keep to the
+services' terms and applicable copyright laws; no music service account is required by Flacora
+itself, although an extension can have its own requirements.
 
 ## Audio formats
 

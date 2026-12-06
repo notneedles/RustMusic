@@ -6,18 +6,23 @@
 pub const PROJECT: &str = include_str!("../../../LICENSE");
 /// The licence of the Inter font, which is built into the program.
 pub const FONT: &str = include_str!("../../../assets/fonts/Inter-LICENSE.txt");
+/// Flacora is incorporated as a library for the download center.
+pub const FLACORA: &str = include_str!("../../../assets/Flacora-LICENSE.txt");
 
 /// The heading over RustMusic's licence.
 pub const PROJECT_HEADING: &str = "RustMusic";
 /// The heading over the font's licence.
 pub const FONT_HEADING: &str = "Inter, the interface font";
+/// The heading over Flacora's licence.
+pub const FLACORA_HEADING: &str = "Flacora, the download center";
 
 /// Both licences, as `rustmusic --licences` prints them.
 pub fn text() -> String {
     format!(
-        "{PROJECT_HEADING}\n\n{}\n\n\n{FONT_HEADING}\n\n{}\n",
+        "{PROJECT_HEADING}\n\n{}\n\n\n{FONT_HEADING}\n\n{}\n\n\n{FLACORA_HEADING}\n\n{}\n",
         PROJECT.trim_end(),
-        FONT.trim_end()
+        FONT.trim_end(),
+        FLACORA.trim_end()
     )
 }
 
@@ -26,7 +31,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn both_licences_are_built_in() {
+    fn all_licences_are_built_in() {
         assert!(PROJECT.starts_with("MIT License"));
         assert!(FONT.contains("SIL OPEN FONT LICENSE Version 1.1"));
         let text = text();

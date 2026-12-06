@@ -64,7 +64,7 @@ fn self_test() -> Result<String, String> {
             let app = PlayerApp::new(
                 &cc.egui_ctx,
                 AppOptions {
-                    paths,
+                    paths: paths.clone(),
                     output: Box::new(output),
                     music_folder: Some(music),
                     picker_start: None,
@@ -74,6 +74,15 @@ fn self_test() -> Result<String, String> {
                     scan_timing: ScanTiming::default(),
                     updates_allowed: false,
                     discord_allowed: false,
+                    flacora_home: Some(
+                        paths
+                            .settings_file
+                            .as_ref()
+                            .unwrap()
+                            .parent()
+                            .unwrap()
+                            .join("flacora"),
+                    ),
                 },
             );
             Ok(Box::new(SelfTest {
@@ -158,6 +167,7 @@ impl SelfTest {
             Some(Page::Artists),
             first_artist,
             Some(Page::Tracks),
+            Some(Page::Flacora),
             Some(Page::Settings),
             Some(Page::Search),
             Some(Page::Home),
