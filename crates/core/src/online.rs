@@ -1257,37 +1257,37 @@ mod tests {
     #[test]
     fn every_matching_release_group_is_a_candidate_in_order() {
         let hits = [
-            release_group(ID1, "Intense", "Laylow"),
-            release_group(ID2, "Intense (Deluxe)", "Laylow"),
-            release_group(ID3, "intense", "Laylow"),
-            release_group(ID1, "Intense", "Laylow"),
-            release_group("not-an-id", "Intense", "Laylow"),
+            release_group(ID1, "Northern Lights", "Aurora Fields"),
+            release_group(ID2, "Northern Lights (Deluxe)", "Aurora Fields"),
+            release_group(ID3, "northern lights", "Aurora Fields"),
+            release_group(ID1, "Northern Lights", "Aurora Fields"),
+            release_group("not-an-id", "Northern Lights", "Aurora Fields"),
         ];
         assert_eq!(
-            matching_release_groups("Laylow", "Intense", &hits),
+            matching_release_groups("Aurora Fields", "Northern Lights", &hits),
             [ID1.to_owned(), ID3.to_owned()]
         );
-        assert!(matching_release_groups("Someone", "Intense", &hits).is_empty());
+        assert!(matching_release_groups("Someone", "Northern Lights", &hits).is_empty());
     }
 
     #[test]
     fn the_release_groups_of_matching_recordings_are_candidates() {
         let mut ours = recording(
             ID1,
-            "BESTFRIEND",
-            "Laylow",
-            &["Intense", "Intense (Deluxe)"],
+            "POLAR NIGHT",
+            "Aurora Fields",
+            &["Northern Lights", "Northern Lights (Deluxe)"],
         );
-        let mut theirs = recording(ID2, "BESTFRIEND", "Someone Else", &["Other"]);
+        let mut theirs = recording(ID2, "POLAR NIGHT", "Someone Else", &["Other"]);
         // Release groups with real IDs (the helper gives placeholders, which are refused).
         for (release, id) in ours.releases.iter_mut().zip([ID3, ID1]) {
             release.release_group.as_mut().unwrap().id = id.to_owned();
         }
         theirs.releases[0].release_group.as_mut().unwrap().id = ID2.to_owned();
         let hits = [ours, theirs];
-        let found = release_groups_of_recordings("Laylow", "BESTFRIEND", &hits);
+        let found = release_groups_of_recordings("Aurora Fields", "POLAR NIGHT", &hits);
         assert_eq!(found, [ID3.to_owned(), ID1.to_owned()]);
-        assert!(release_groups_of_recordings("Laylow", "Another Song", &hits).is_empty());
+        assert!(release_groups_of_recordings("Aurora Fields", "Another Song", &hits).is_empty());
     }
 
     mod cover_address {
@@ -1307,7 +1307,7 @@ mod tests {
                 .map(|n| {
                     json!({
                         "id": group_id(n), "score": 100, "title": title, "primary-type": "Album",
-                        "artist-credit": [{ "name": "Laylow", "artist": { "id": ARTIST_ID, "name": "Laylow" } }]
+                        "artist-credit": [{ "name": "Aurora Fields", "artist": { "id": ARTIST_ID, "name": "Aurora Fields" } }]
                     })
                 })
                 .collect();
@@ -1319,14 +1319,14 @@ mod tests {
                 .iter()
                 .map(|n| {
                     json!({
-                        "id": format!("55555555-0000-4000-8000-{n:012}"), "title": "Intense",
+                        "id": format!("55555555-0000-4000-8000-{n:012}"), "title": "Northern Lights",
                         "release-group": { "id": group_id(*n), "primary-type": "Album" }
                     })
                 })
                 .collect();
             json!({ "count": 1, "offset": 0, "recordings": [{
-                "id": "66666666-0000-4000-8000-000000000001", "title": "BESTFRIEND", "score": 100,
-                "artist-credit": [{ "name": "Laylow", "artist": { "id": ARTIST_ID, "name": "Laylow" } }],
+                "id": "66666666-0000-4000-8000-000000000001", "title": "POLAR NIGHT", "score": 100,
+                "artist-credit": [{ "name": "Aurora Fields", "artist": { "id": ARTIST_ID, "name": "Aurora Fields" } }],
                 "releases": releases
             }] })
         }
@@ -1374,10 +1374,10 @@ mod tests {
         }
 
         const QUERY: CoverQuery<'static> = CoverQuery {
-            album_artist: "Laylow",
-            album: Some("Intense"),
-            artist: "Laylow",
-            title: "BESTFRIEND",
+            album_artist: "Aurora Fields",
+            album: Some("Northern Lights"),
+            artist: "Aurora Fields",
+            title: "POLAR NIGHT",
         };
 
         async fn requests(server: &MockServer) -> Vec<(String, String)> {
@@ -1400,7 +1400,7 @@ mod tests {
 
         #[tokio::test]
         async fn the_second_release_group_is_asked_when_the_first_has_no_cover() {
-            let server = server_with(groups(2, "Intense"), recordings(&[]), &[2]).await;
+            let server = server_with(groups(2, "Northern Lights"), recordings(&[]), &[2]).await;
             let found = client(&server).try_cover_url(&QUERY).await.unwrap();
             assert_eq!(
                 found,
@@ -1424,7 +1424,7 @@ mod tests {
 
         #[tokio::test]
         async fn without_an_album_title_the_recording_leads_to_the_cover() {
-            let server = server_with(groups(0, "Intense"), recordings(&[7, 8]), &[8]).await;
+            let server = server_with(groups(0, "Northern Lights"), recordings(&[7, 8]), &[8]).await;
             let query = CoverQuery {
                 album: None,
                 ..QUERY
@@ -1448,7 +1448,7 @@ mod tests {
 
         #[tokio::test]
         async fn when_the_album_has_no_cover_the_recording_is_tried() {
-            let server = server_with(groups(1, "Intense"), recordings(&[1, 9]), &[9]).await;
+            let server = server_with(groups(1, "Northern Lights"), recordings(&[1, 9]), &[9]).await;
             let found = client(&server).try_cover_url(&QUERY).await.unwrap();
             assert_eq!(found.map(|found| found.found_by), Some(FoundBy::Recording));
             // The release group already tried for the album is not asked again.
@@ -1462,7 +1462,7 @@ mod tests {
 
         #[tokio::test]
         async fn nothing_found_gives_none_and_the_tries_are_capped() {
-            let server = server_with(groups(8, "Intense"), recordings(&[]), &[]).await;
+            let server = server_with(groups(8, "Northern Lights"), recordings(&[]), &[]).await;
             assert_eq!(client(&server).try_cover_url(&QUERY).await.unwrap(), None);
             let heads = requests(&server)
                 .await
@@ -1479,7 +1479,7 @@ mod tests {
                 .respond_with(ResponseTemplate::new(200))
                 .mount(&storage)
                 .await;
-            let server = server_with(groups(1, "Intense"), recordings(&[]), &[]).await;
+            let server = server_with(groups(1, "Northern Lights"), recordings(&[]), &[]).await;
             Mock::given(method("HEAD"))
                 .and(path(format!(
                     "/caa/release-group/{}/front-500",
@@ -1512,7 +1512,9 @@ mod tests {
                 let server = MockServer::start().await;
                 Mock::given(method("GET"))
                     .and(path("/ws/2/release-group"))
-                    .respond_with(ResponseTemplate::new(200).set_body_json(groups(1, "Intense")))
+                    .respond_with(
+                        ResponseTemplate::new(200).set_body_json(groups(1, "Northern Lights")),
+                    )
                     .mount(&server)
                     .await;
                 Mock::given(method("GET"))

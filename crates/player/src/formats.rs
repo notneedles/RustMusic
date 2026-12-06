@@ -188,7 +188,7 @@ mod tests {
         assert!(reads_right_to_left("להקת הים — Sea Glass"));
         assert!(reads_right_to_left("سمير نجم"));
         assert!(!reads_right_to_left("Amira Haddad — ليالي القمر"));
-        assert!(!reads_right_to_left("PNL — Deux frères"));
+        assert!(!reads_right_to_left("Sunset Drive — Golden Hour"));
         assert!(!reads_right_to_left(""));
     }
 

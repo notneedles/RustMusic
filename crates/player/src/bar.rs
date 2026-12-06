@@ -984,13 +984,13 @@ mod tests {
         let artist = Page::Artist("a".to_owned());
         let album = Page::Album("b".to_owned());
         let pieces = subtitle_pieces(
-            "PNL",
+            "Sunset Drive",
             Some(artist.clone()),
-            Some("Deux frères"),
+            Some("Golden Hour"),
             Some(album.clone()),
         );
         let texts: Vec<&str> = pieces.iter().map(|piece| piece.text.as_str()).collect();
-        assert_eq!(texts, ["PNL", " — ", "Deux frères"]);
+        assert_eq!(texts, ["Sunset Drive", " — ", "Golden Hour"]);
         let links: Vec<Option<(&Page, &str, &str)>> = pieces
             .iter()
             .map(|piece| {
@@ -1003,26 +1003,26 @@ mod tests {
         assert_eq!(
             links,
             [
-                Some((&artist, "Artist: PNL", "Show the artist")),
+                Some((&artist, "Artist: Sunset Drive", "Show the artist")),
                 None,
-                Some((&album, "Album: Deux frères", "Show the album")),
+                Some((&album, "Album: Golden Hour", "Show the album")),
             ]
         );
 
         // No album: the artist alone, without a separator.
-        let pieces = subtitle_pieces("PNL", Some(artist.clone()), None, None);
+        let pieces = subtitle_pieces("Sunset Drive", Some(artist.clone()), None, None);
         assert_eq!(pieces.len(), 1);
-        assert_eq!(pieces[0].text, "PNL");
-        let pieces = subtitle_pieces("PNL", Some(artist), Some("  "), None);
+        assert_eq!(pieces[0].text, "Sunset Drive");
+        let pieces = subtitle_pieces("Sunset Drive", Some(artist), Some("  "), None);
         assert_eq!(pieces.len(), 1);
 
         // No page known (no artist page, no album, library loading): plain text.
-        let pieces = subtitle_pieces("PNL", None, Some("Deux frères"), None);
+        let pieces = subtitle_pieces("Sunset Drive", None, Some("Golden Hour"), None);
         assert_eq!(pieces.len(), 3);
         assert!(pieces.iter().all(|piece| piece.link.is_none()));
 
         // No artist: the album alone.
-        let pieces = subtitle_pieces("", None, Some("Deux frères"), Some(album));
+        let pieces = subtitle_pieces("", None, Some("Golden Hour"), Some(album));
         assert_eq!(pieces.len(), 1);
         assert!(pieces[0].link.is_some());
     }

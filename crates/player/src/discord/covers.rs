@@ -292,7 +292,7 @@ mod tests {
     #[test]
     fn questions_without_answers_are_asked_again_sooner_then_later() {
         let mut covers = CoverAddresses::load(None);
-        let album = key("Werenoi", "Telegram 2");
+        let album = key("Neon Bloom", "Electric Garden");
         let mut t = Instant::now();
         assert!(covers.should_ask(&album, t));
         // No answer each time: 10 s, 30 s, 60 s, then 5 minutes, and 5 minutes again.
@@ -308,7 +308,7 @@ mod tests {
         // An answer resets the count: after the next failure, 10 seconds again.
         covers.record(&album, Ok(None), NOW, t);
         assert_eq!(covers.get(&album, NOW), Known::None);
-        let other = key("Werenoi", "Pyramide");
+        let other = key("Neon Bloom", "Static Petals");
         assert!(covers.should_ask(&other, t));
         covers.record(&other, Err(()), NOW, t);
         covers.record(&other, Err(()), NOW, t);
@@ -334,7 +334,7 @@ mod tests {
     fn a_none_of_5_4_0_is_asked_again_and_the_source_is_kept() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(FILE);
-        let album = key("Laylow", "Intense");
+        let album = key("Sunset Drive", "Golden Hour");
         let found_earlier = key("Aurora Fields", "Northern Lights");
         // The file as 5.4.0 wrote it: no rules, no source.
         std::fs::write(
