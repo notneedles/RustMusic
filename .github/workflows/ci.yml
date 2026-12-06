@@ -102,6 +102,24 @@ jobs:
       - run: cargo test --workspace --locked --no-fail-fast
       - name: The update from start to end, against a fake GitHub
         run: cargo test --locked -p rustmusic --features update-test-hooks --test update -- --nocapture
+      - name: The server, inside the player's program and on its own
+        run: |
+          version=$(sed -n '/^\[workspace\.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p;}' Cargo.toml | head -n 1)
+          .github/scripts/smoke-test-server.sh target/debug/rustmusic "$version" --server
+          .github/scripts/smoke-test-server.sh target/debug/rustmusic-server "$version"
+      - name: The help of --server names its settings, and --licences prints both licences
+        run: |
+          target/debug/rustmusic --server --help | tee server-help.txt
+          for variable in RUSTMUSIC_HOST RUSTMUSIC_PORT RUSTMUSIC_ALLOWED_ORIGINS \
+            RUSTMUSIC_LIBRARY_ROOT RUSTMUSIC_ONLINE RUST_LOG; do
+            grep -q "$variable" server-help.txt || { echo "::error::--server --help does not name $variable"; exit 1; }
+          done
+          target/debug/rustmusic --licences > licences.txt
+          head -n 3 licences.txt
+          grep -q '^MIT License' licences.txt || { echo "::error::--licences does not print the MIT License"; exit 1; }
+          grep -q 'SIL OPEN FONT LICENSE Version 1.1' licences.txt || { echo "::error::--licences does not print the font's licence"; exit 1; }
+          target/debug/rustmusic --help > help.txt
+          grep -q -- '--server' help.txt && grep -q -- '--licences' help.txt
       - name: Media controls on a private D-Bus session bus (MPRIS)
         run: |
           timeout 300 dbus-run-session -- \

@@ -21,7 +21,9 @@ fn embed_windows_resources() {
         .set("FileDescription", "RustMusic local music library server")
         .set("InternalName", "rustmusic-server")
         .set("OriginalFilename", "rustmusic-server.exe");
-    if let Err(error) = resource.compile() {
+    // Into the `rustmusic-server` program only: the desktop player depends on this crate for
+    // `rustmusic --server`, and its program carries its own resources.
+    if let Err(error) = resource.compile_for("rustmusic-server") {
         panic!("cannot embed the Windows resources: {error}");
     }
 }

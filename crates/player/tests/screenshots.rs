@@ -357,6 +357,23 @@ fn screenshots() {
     harness.run_ok();
     harness.run_ok();
     save(&mut harness, "54-player-link-hover");
+
+    // The licences, opened from the settings' About group (the window stays open: this
+    // harness ends here).
+    click(&mut harness, "Settings");
+    settle(&mut harness, |app| app.page() == &Page::Settings);
+    harness
+        .get_by_role_and_label(Role::Link, "Licences")
+        .scroll_to_me();
+    harness.run_ok();
+    settle(&mut harness, |app| app.page() == &Page::Settings);
+    save(&mut harness, "55-settings-about");
+    harness
+        .get_by_role_and_label(Role::Link, "Licences")
+        .click();
+    harness.run_ok();
+    settle(&mut harness, |app| app.page() == &Page::Settings);
+    save(&mut harness, "56-licences");
     drop(harness);
 
     // The top of an album's track list at twice the pixels, the first row current and

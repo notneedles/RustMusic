@@ -42,6 +42,8 @@ update-test-hooks = []
 
 [dependencies]
 rustmusic-core.workspace = true
+# `rustmusic --server`: the HTTP server, in the same program.
+rustmusic-server.workspace = true
 directories.workspace = true
 dunce.workspace = true
 eframe = { workspace = true, features = ["persistence"] }
@@ -66,10 +68,12 @@ unicode-bidi.workspace = true
 [target.'cfg(windows)'.dependencies]
 raw-window-handle.workspace = true
 # The named pipe to Discord is read with PeekNamedPipe, so a read never blocks; after an
-# update, the shell is told that the program changed and a stale cached name is dropped.
+# update, the shell is told that the program changed and a stale cached name is dropped; the
+# command-line options attach to the console they are started from.
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
+    "Win32_System_Console",
     "Win32_System_Pipes",
     "Win32_System_Registry",
     "Win32_UI_Shell",

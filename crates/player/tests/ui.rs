@@ -731,6 +731,28 @@ fn unreadable_files_are_counted_quietly() {
 }
 
 #[test]
+fn the_settings_show_the_licences_of_rustmusic_and_its_font() {
+    let (_fixture, mut harness, _log) = loaded();
+    open_page(&mut harness, "Settings");
+    harness
+        .get_by_role_and_label(Role::Link, "Licences")
+        .scroll_to_me();
+    harness.run_ok();
+    assert!(
+        harness
+            .query_by_label_contains("SIL OPEN FONT LICENSE")
+            .is_none()
+    );
+    harness
+        .get_by_role_and_label(Role::Link, "Licences")
+        .click();
+    harness.run_ok();
+    harness.get_by_label("Inter, the interface font");
+    harness.get_by_label_contains("Copyright (c) 2023-2026 Needles");
+    harness.get_by_label_contains("SIL OPEN FONT LICENSE Version 1.1");
+}
+
+#[test]
 fn home_shows_what_was_added_last_first() {
     let (_fixture, mut harness, _log) = loaded();
     assert_eq!(harness.state().page(), &Page::Home);

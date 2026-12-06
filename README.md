@@ -39,7 +39,7 @@ archives.
 - [Discord](#discord)
 - [Where the player keeps its files](#where-the-player-keeps-its-files)
 - [Known limits](#known-limits)
-- [The server: rustmusic-server](#the-server-rustmusic-server)
+- [The server: rustmusic --server](#the-server-rustmusic---server)
 - [Build from source](#build-from-source)
 - [Development](#development)
 - [Licence and credits](#licence-and-credits)
@@ -634,13 +634,14 @@ closed, for the queue and the window).
 - Automatic updates replace only the player, never `rustmusic-server`, and only in a folder
   your user can write to (see [Updates](#updates)).
 
-## The server: rustmusic-server
+## The server: rustmusic --server
 
-`rustmusic-server` is a small local music library server, for people who want to build their
+`rustmusic --server` runs a small local music library server, for people who want to build their
 own client or use the library from scripts. It reads a folder of music files on the computer
 it runs on and serves their tags, their cover images and the files themselves over HTTP:
 tracks, albums and artists as JSON, covers as images, and audio that a browser can play and
-seek. It does not need the player, and the player does not need it.
+seek. It is the same program as the player, started with `--server`: it opens no window and
+plays nothing, and the player does not need it.
 
 Everything essential comes from the music files, so it works fully offline and needs no key
 and no account. When online extras are on and the computer is online, it can also fetch a
@@ -649,47 +650,55 @@ details of a track on [MusicBrainz](https://musicbrainz.org) (see
 [Server online extras](#server-online-extras)).
 
 No client is included: any program that can send HTTP requests can use it, for example
-`curl` or a web front end running on `http://localhost:3000` (the default CORS origin). On
-Windows, `rustmusic-server.exe` carries the RustMusic icon, and the server answers it as
-`/favicon.ico`.
+`curl` or a web front end running on `http://localhost:3000` (the default CORS origin). The
+server answers the RustMusic icon as `/favicon.ico`.
 
-Up to 4.0.0, the server was the program called `rustmusic`. Scripts that start `rustmusic` to
-run the server must start `rustmusic-server` now (see [CHANGELOG.md](CHANGELOG.md)).
+Up to 5.4.3, the releases shipped the server as a separate program, `rustmusic-server`. It is
+still in the repository for those who build from source (see
+[Build from source](#build-from-source)) and behaves exactly like `rustmusic --server`; scripts
+that started the downloaded `rustmusic-server` start `rustmusic --server` now.
 
 ### Starting the server
 
-1. Unpack the archive and open a terminal in the unpacked folder.
+1. Open a terminal in the folder that holds the program you downloaded (see
+   [Download and run](#download-and-run)).
 2. Start the server:
 
    ```sh
-   ./rustmusic-server          # Linux and macOS
-   .\rustmusic-server.exe      # Windows
+   ./RustMusic-<version>-linux-x64.AppImage --server                      # Linux
+   RustMusic.app/Contents/MacOS/rustmusic --server                        # macOS
+   .\RustMusic-<version>-windows-x64.exe --server                         # Windows
    ```
 
-   It logs `RustMusic 5.4.3 listening on http://127.0.0.1:8080` and runs until you stop it
-   (Ctrl+C). That is all: no setting is required.
+   It logs `RustMusic 5.5.0 listening on http://127.0.0.1:8080` and runs until you stop it
+   (Ctrl+C, or by closing its console window). That is all: no setting is required.
+   `--server --help` lists the settings.
 3. Ask for the tracks of a music folder:
 
    ```sh
    curl -G http://127.0.0.1:8080/tracks --data-urlencode "path=/home/me/Music"
    ```
 
-The Linux `rustmusic-server` is statically linked and runs on any x86_64 distribution, without
-the libraries the player needs. On macOS, a downloaded `rustmusic-server` is blocked like the
-app the first time: allow it in **System Settings**, **Privacy & Security**, or remove the
-quarantine attribute with `xattr -d com.apple.quarantine rustmusic-server`.
+On Windows the program is a window program, so in `--server` mode it shows its log in the
+console it was started from (cmd, PowerShell or Windows Terminal), or opens a console window of
+its own when started from a shortcut; output redirected to a file or a pipe stays there. A
+window program does not hold the prompt of cmd: `start /wait RustMusic-<version>-windows-x64.exe
+--server` keeps the log apart from the next prompt. On Linux, the AppImage needs the same
+libraries as the player even for the server, since it is the same program.
 
-To change a setting, copy `.env.example` to `.env` in the folder the server is started in (or
-one of its parent folders) and uncomment the lines you need, or set ordinary environment
-variables; variables already set in the environment take precedence over the file. When a
-setting is invalid, the server prints every problem and exits with status 1.
+To change a setting, write the lines you need (for example `RUSTMUSIC_PORT=9000`) in a file
+called `.env` in the folder the server is started in (or one of its parent folders), or set
+ordinary environment variables; variables already set in the environment take precedence over
+the file. [`.env.example`](.env.example) in the repository lists them all. When a setting is
+invalid, the server prints every problem and exits with status 1.
 
-To build and run it from source: `cargo run --release -p rustmusic-server`.
+To build and run it from source: `cargo run --release -p rustmusic -- --server`, or the server
+alone, without any window or sound library: `cargo run --release -p rustmusic-server`.
 
 ### Server settings
 
-Settings are environment variables, optionally read from a `.env` file (see `.env.example`).
-All of them are optional. Empty or blank values count as unset. The player does not read
+Settings are environment variables, optionally read from a `.env` file (see `.env.example`,
+or `rustmusic --server --help`). All of them are optional. Empty or blank values count as unset. The player does not read
 them.
 
 | Name                        | Default                         | Meaning |
@@ -1098,8 +1107,9 @@ player also needs the ALSA development files and `pkg-config` to build (on Debia
 git clone https://github.com/notneedles/RustMusic.git
 cd RustMusic
 cargo build --release --locked --workspace
-./target/release/rustmusic          # the player
-./target/release/rustmusic-server   # the server
+./target/release/rustmusic            # the player
+./target/release/rustmusic --server   # the server, in the same program
+./target/release/rustmusic-server     # the server alone
 ```
 
 `cargo run --release -p rustmusic` builds and starts the player in one step, and
@@ -1111,11 +1121,12 @@ The repository is a Cargo workspace with one version and one `Cargo.lock`:
 | Folder          | Package            | What it is |
 | --------------- | ------------------ | ---------- |
 | `crates/core`   | `rustmusic-core`   | The shared library: scanning, tags, albums and artists, covers, the MusicBrainz and Cover Art Archive client. No window, sound or HTTP server. |
-| `crates/server` | `rustmusic-server` | The HTTP server (program `rustmusic-server`). |
-| `crates/player` | `rustmusic`        | The desktop player (program `rustmusic`), written with [egui](https://github.com/emilk/egui) and [rodio](https://github.com/RustAudio/rodio). |
+| `crates/server` | `rustmusic-server` | The HTTP server: a library that `rustmusic --server` runs, and the program `rustmusic-server` (not in the releases). |
+| `crates/player` | `rustmusic`        | The desktop player (program `rustmusic`, which also runs the server with `--server`), written with [egui](https://github.com/emilk/egui) and [rodio](https://github.com/RustAudio/rodio). |
 
 On Windows, both programs carry the icon in `assets/icon.ico`, embedded by their `build.rs`
-when they are built on Windows. The player bundles the Inter font from `assets/fonts/`.
+when they are built on Windows. The player bundles the Inter font from `assets/fonts/`, and
+the text of its licence and of RustMusic's own (`rustmusic --licences`).
 
 ## Development
 
@@ -1241,8 +1252,11 @@ GitHub Actions:
 RustMusic is released under the [MIT License](LICENSE).
 
 - The player's interface font is [Inter](https://rsms.me/inter/), by the Inter Project
-  Authors, under the SIL Open Font License 1.1 (`assets/fonts/Inter-LICENSE.txt`, also in each
-  release archive).
+  Authors, under the SIL Open Font License 1.1 (`assets/fonts/Inter-LICENSE.txt`).
+
+Both licences are built into the program: `rustmusic --licences` prints them, and **Licences**
+in the About group of the settings shows them. The macOS app also has them in
+`Contents/Resources`, and the Linux AppImage in `usr/share/licenses/rustmusic`.
 - Album information and covers found online come from [MusicBrainz](https://musicbrainz.org)
   and the [Cover Art Archive](https://coverartarchive.org). MusicBrainz's data is published
   under open licences; cover images belong to their respective owners.

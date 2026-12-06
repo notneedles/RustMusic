@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
-# Smoke test of a built rustmusic-server: started with no configuration except
-# RUSTMUSIC_ONLINE=false and a free port, it must answer /health with the expected version,
-# refuse a foreign Host header and list an empty folder.
+# Smoke test of the built server: started with no configuration except RUSTMUSIC_ONLINE=false
+# and a free port, it must answer /health with the expected version, refuse a foreign Host
+# header and list an empty folder.
 #
-# Usage: smoke-test-server.sh <path to rustmusic-server> <expected version>
+# Usage: smoke-test-server.sh <program> <expected version> [arguments...]
+# for example `smoke-test-server.sh target/debug/rustmusic 5.5.0 --server`, or a
+# rustmusic-server program without arguments.
 set -euo pipefail
 
 binary=$1
 version=$2
+shift 2
+case "$binary" in
+  /*) ;;
+  *) binary="$PWD/$binary" ;;
+esac
 work=$(mktemp -d)
 cd "$work" # an empty folder, so no .env file is read
 mkdir empty
@@ -18,12 +25,12 @@ echo "--- without configuration, online extras off"
 python=python3
 if [ "${RUNNER_OS:-}" = "Windows" ]; then python=python; fi
 port=$("$python" -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-RUSTMUSIC_ONLINE=false RUSTMUSIC_PORT="$port" "$binary" > server.log 2>&1 &
+RUSTMUSIC_ONLINE=false RUSTMUSIC_PORT="$port" "$binary" "$@" > server.log 2>&1 &
 pid=$!
 stop() {
   kill "$pid" 2>/dev/null || true
   if [ "${RUNNER_OS:-}" = "Windows" ]; then
-    taskkill //F //IM rustmusic-server.exe >/dev/null 2>&1 || true
+    taskkill //F //IM "$(basename "$binary")" >/dev/null 2>&1 || true
   fi
   wait "$pid" 2>/dev/null || true
   echo "--- server log"

@@ -4428,6 +4428,7 @@ dependencies = [
  "reqwest",
  "rodio",
  "rustmusic-core",
+ "rustmusic-server",
  "serde",
  "serde_json",
  "sha2",

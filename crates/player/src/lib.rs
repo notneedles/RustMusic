@@ -1,6 +1,7 @@
 //! RustMusic, the desktop music player: start it, choose your music folder, see your albums and
 //! play them. It uses the shared `rustmusic-core` library directly (scanning, tags, grouping,
-//! covers and the online client); it does not need the HTTP server.
+//! covers and the online client). The same program also runs the HTTP server, `rustmusic
+//! --server` (the `rustmusic-server` library), so that a release is one file per system.
 //!
 //! The binary (`src/main.rs`) calls [`run`]; tests build a [`PlayerApp`] on their own context
 //! with a fake audio output.
@@ -18,6 +19,8 @@
 pub mod app;
 pub mod audio;
 pub mod bar;
+#[cfg(windows)]
+pub mod console;
 pub mod cover_store;
 pub mod covers;
 pub mod discord;
@@ -26,6 +29,7 @@ pub mod folder_picker;
 pub mod formats;
 pub mod layout;
 pub mod library_cache;
+pub mod licences;
 pub mod loader;
 pub mod media;
 pub mod pages;

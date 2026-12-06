@@ -333,6 +333,8 @@ pub struct PlayerApp {
     pub(crate) pending_notices: Vec<String>,
     pub(crate) show_queue: bool,
     pub(crate) show_skipped: bool,
+    /// Whether the window with the licences is open.
+    pub(crate) show_licences: bool,
     pub(crate) icon: Option<TextureHandle>,
     pub(crate) focus_search: bool,
     pub(crate) seek_drag: Option<f32>,
@@ -464,6 +466,7 @@ impl PlayerApp {
             pending_notices: Vec::new(),
             show_queue: false,
             show_skipped: false,
+            show_licences: false,
             icon: load_icon(ctx),
             focus_search: false,
             seek_drag: None,
@@ -1453,6 +1456,7 @@ impl PlayerApp {
             }
         }
         self.skipped_window(&ctx);
+        self.licences_window(&ctx);
         self.notices_overlay(&ctx);
         self.after_frame();
     }

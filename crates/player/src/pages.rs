@@ -17,6 +17,7 @@ use crate::bar::PILL_SPACE;
 use crate::covers::{Cover, CoverRequest};
 use crate::formats::{self, count, format_duration, format_total, group_thousands};
 use crate::layout;
+use crate::licences;
 use crate::settings::Theme;
 use crate::theme::{CARD_RADIUS, Palette, Weight, font};
 use crate::update::state::{UpdateNotice, UpdateStatus};
@@ -2093,6 +2094,7 @@ impl PlayerApp {
         let fallback_every = self.scan_timing.fallback_every;
         let mut theme = self.settings.theme;
         let mut show_skipped = false;
+        let mut show_licences = false;
         let mut auto_update = self.settings.auto_update;
         let mut check_update = false;
         let mut restart = false;
@@ -2313,6 +2315,15 @@ impl PlayerApp {
                                 .wrap(),
                             );
                         }
+                        group_hairline(ui, &palette);
+                        if ui
+                            .add(egui::Link::new(
+                                RichText::new("Licences").color(palette.accent_text),
+                            ))
+                            .clicked()
+                        {
+                            show_licences = true;
+                        }
                     });
                     ui.add_space(BOTTOM_ROOM);
                 })
@@ -2335,6 +2346,9 @@ impl PlayerApp {
         }
         if show_skipped {
             self.show_skipped = true;
+        }
+        if show_licences {
+            self.show_licences = true;
         }
         if auto_update != self.settings.auto_update {
             self.set_auto_update(auto_update);
@@ -2389,6 +2403,47 @@ impl PlayerApp {
                 });
             });
         self.show_skipped = open;
+    }
+
+    /// The licences of RustMusic and of its font, over the page (from Licences in the
+    /// settings' About group).
+    pub(crate) fn licences_window(&mut self, ctx: &egui::Context) {
+        if !self.show_licences {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Licences")
+            .open(&mut open)
+            .collapsible(false)
+            .default_size(vec2(620.0, 420.0))
+            .show(ctx, |ui| {
+                let palette = widgets::palette(ui);
+                ScrollArea::vertical().id_salt("licences").show(ui, |ui| {
+                    for (index, (heading, text)) in [
+                        (licences::PROJECT_HEADING, licences::PROJECT),
+                        (licences::FONT_HEADING, licences::FONT),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        if index > 0 {
+                            group_hairline(ui, &palette);
+                        }
+                        ui.label(RichText::new(heading).font(font(Weight::Semibold, 14.5)));
+                        ui.add_space(4.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(text.trim_end())
+                                    .size(12.5)
+                                    .color(palette.weak_text),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(6.0);
+                    }
+                });
+            });
+        self.show_licences = open;
     }
 
     /// The notice that a new version is installed, with Restart now and Later, just above the
