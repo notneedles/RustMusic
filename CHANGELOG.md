@@ -6,7 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 uses version numbers of the form `MAJOR.MINOR.PATCH`. Versions before 3.0.0 were development
 versions without a changelog.
 
-## [Unreleased]
+## [5.5.1] - 2026-12-06
+
+The search field's magnifier and text start at the left of the field again. The server, its
+routes and its answers are unchanged.
 
 ### Changed
 
@@ -645,7 +648,7 @@ albums and artists stay the ones of the 2.x versions, but several answers change
   (`RUSTMUSIC_HOST`) to serve other host names.
 - `GET /` returns a different welcome message and a `version` field.
 
-[Unreleased]: https://github.com/notneedles/RustMusic/compare/5.5.0...HEAD
+[5.5.1]: https://github.com/notneedles/RustMusic/releases/tag/5.5.1
 [5.5.0]: https://github.com/notneedles/RustMusic/releases/tag/5.5.0
 [5.4.2]: https://github.com/notneedles/RustMusic/releases/tag/5.4.2
 [5.4.1]: https://github.com/notneedles/RustMusic/releases/tag/5.4.1
