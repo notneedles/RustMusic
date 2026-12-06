@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 uses version numbers of the form `MAJOR.MINOR.PATCH`. Versions before 3.0.0 were development
 versions without a changelog.
 
+## [6.0.1] - 2026-12-06
+
+The first published release of RustMusic 6: Flacora, the lossless downloader, is a page of its
+own inside RustMusic. 6.0.0 was tagged but never published, because it could not be built on
+GitHub; everything listed under 6.0.0 in CHANGELOG.md is in this release. The server, its
+routes and its answers are unchanged.
+
+### Added
+
+- A **Flacora** button on the welcome screen, so Flacora can be used before a music folder is
+  chosen.
+
+### Fixed
+
+- RustMusic builds from its repository alone: Flacora's engine is now part of it, in
+  `vendor/flacora` with its licence, instead of a folder next to it.
+- Screen readers announce Flacora's settings for the file name, the folder organization and the
+  number of concurrent downloads.
+- The Linux builds install the keyboard library's development files (`libxkbcommon-dev`), which
+  Flacora's interface library needs.
+
 ## [6.0.0] - 2026-12-06
 
 Flacora is now built into RustMusic as a full page of its own. Download lossless music, browse
@@ -685,6 +706,7 @@ albums and artists stay the ones of the 2.x versions, but several answers change
   (`RUSTMUSIC_HOST`) to serve other host names.
 - `GET /` returns a different welcome message and a `version` field.
 
+[6.0.1]: https://github.com/notneedles/RustMusic/releases/tag/6.0.1
 [6.0.0]: https://github.com/notneedles/RustMusic/releases/tag/6.0.0
 [5.5.1]: https://github.com/notneedles/RustMusic/releases/tag/5.5.1
 [5.5.0]: https://github.com/notneedles/RustMusic/releases/tag/5.5.0

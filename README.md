@@ -740,7 +740,7 @@ that started the downloaded `rustmusic-server` start `rustmusic --server` now.
    .\RustMusic-<version>-windows-x64.exe --server                         # Windows
    ```
 
-   It logs `RustMusic 5.5.1 listening on http://127.0.0.1:8080` and runs until you stop it
+   It logs `RustMusic 6.0.1 listening on http://127.0.0.1:8080` and runs until you stop it
    (Ctrl+C, or by closing its console window). That is all: no setting is required.
    `--server --help` lists the settings.
 3. Ask for the tracks of a music folder:
@@ -791,7 +791,7 @@ All routes answer `GET` requests. Lists and errors are JSON with `snake_case` fi
 | Route      | Parameters                                   | Answer |
 | ---------- | -------------------------------------------- | ------ |
 | `/`        | none                                         | Welcome message and version. |
-| `/health`  | none                                         | `{"status": "ok", "version": "5.5.1", "online": true}` |
+| `/health`  | none                                         | `{"status": "ok", "version": "6.0.1", "online": true}` |
 | `/favicon.ico` | none                                     | The RustMusic icon (`image/x-icon`). |
 | `/tracks`  | `path`: folder                               | The tracks of the folder and the files that could not be read. |
 | `/albums`  | `path`: folder                               | The albums of the folder and the files that could not be read. |
@@ -812,10 +812,10 @@ curl http://127.0.0.1:8080/
 ```
 
 ```json
-{ "message": "Welcome to RustMusic 5.5.1", "version": "5.5.1" }
+{ "message": "Welcome to RustMusic 6.0.1", "version": "6.0.1" }
 ```
 
-`/health` answers `{"status": "ok", "version": "5.5.1", "online": true}`, where `online` says
+`/health` answers `{"status": "ok", "version": "6.0.1", "online": true}`, where `online` says
 whether the online extras are turned on. It never contacts anything.
 
 `/favicon.ico` answers the RustMusic icon, so a browser tab pointed at the server shows it. It
@@ -1106,7 +1106,7 @@ Two things can use the internet, and only when they are asked for: step 3 of `/c
 - **To whom.** Search requests go to the MusicBrainz web service (`musicbrainz.org`); cover
   images come from the Cover Art Archive (`coverartarchive.org`, which redirects to the
   Internet Archive where the images are stored). Neither needs a key or an account. Every
-  request carries the User-Agent `RustMusic/5.5.1 ( https://github.com/notneedles/RustMusic )`,
+  request carries the User-Agent `RustMusic/6.0.1 ( https://github.com/notneedles/RustMusic )`,
   as MusicBrainz asks.
 - **One request per second.** MusicBrainz asks every application to send at most one request
   per second, and blocks addresses that send more. The server sends at most one MusicBrainz
@@ -1328,7 +1328,7 @@ GitHub Actions:
   The smoke test starts `rustmusic --server` with no configuration except
   `RUSTMUSIC_ONLINE=false` and a free port; it must answer `/health` with the right version,
   refuse a foreign `Host` and list an empty folder. Pushing a tag that is exactly the
-  workspace version (for example `5.5.1`) also creates the GitHub release with the five files
+  workspace version (for example `6.0.1`) also creates the GitHub release with the five files
   and that version's section of `CHANGELOG.md` as notes, or adds the files to the release if
   it already exists. Starting the workflow by hand is a dry run that only keeps the files as
   workflow artifacts; it can build all systems, Windows, Linux (both), macOS (both), or Linux
