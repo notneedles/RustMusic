@@ -2240,8 +2240,8 @@ impl PlayerApp {
                         egui::Label::new(
                             RichText::new(
                                 "While Discord runs on this computer, your Discord profile shows \
-                                 the track, the artist, the album's title, its cover and how far \
-                                 it has played, to the people who can see your activity. With \
+                                 the track, the artist, the album's cover and how far it has \
+                                 played, to the people who can see your activity. With \
                                  \"Find missing album covers online\" on, the cover is looked up \
                                  through MusicBrainz in the Cover Art Archive; an album the archive \
                                  does not have shows the RustMusic logo.",

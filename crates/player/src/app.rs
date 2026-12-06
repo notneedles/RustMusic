@@ -1283,7 +1283,7 @@ impl PlayerApp {
                             key,
                             AddressQuery {
                                 album_artist,
-                                album: album.clone(),
+                                album,
                                 artist: artist.clone().unwrap_or_default(),
                                 title: track.title.clone(),
                             },
@@ -1300,7 +1300,6 @@ impl PlayerApp {
                 artist,
                 start: Some(start),
                 end,
-                album,
                 image,
             },
         })

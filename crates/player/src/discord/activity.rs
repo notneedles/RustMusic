@@ -2,9 +2,8 @@
 
 use serde_json::{Value, json};
 
-/// Shortest and longest text Discord accepts for the details, the state and the picture's
-/// text, counted in UTF-16 units to be safe (Discord's documentation gives 2 and 128
-/// characters).
+/// Shortest and longest text Discord accepts for the details and the state, counted in UTF-16
+/// units to be safe (Discord's documentation gives 2 and 128 characters).
 const MIN_TEXT: usize = 2;
 const MAX_TEXT: usize = 128;
 /// Longest address Discord accepts for the picture (its documentation gives 300).
@@ -21,8 +20,6 @@ pub struct Activity {
     /// seconds), and when it ends; Discord draws the progress bar from the two.
     pub start: Option<i64>,
     pub end: Option<i64>,
-    /// The album's title, shown on the picture and under the artist; nothing when unknown.
-    pub album: Option<String>,
     /// The picture's web address: the album's cover, or the logo.
     pub image: String,
 }
@@ -38,7 +35,6 @@ impl Activity {
         };
         self.title == other.title
             && self.artist == other.artist
-            && self.album == other.album
             && self.image == other.image
             && close(self.start, other.start)
             && close(self.end, other.end)
@@ -112,10 +108,8 @@ fn activity_json(activity: &Activity) -> Value {
             Value::String(activity.image.clone()),
         );
     }
-    // The album's title: Discord shows it on the cover and under the artist.
-    if let Some(album) = activity.album.as_deref().and_then(fit) {
-        assets.insert("large_text".to_owned(), Value::String(album));
-    }
+    // No picture text: Discord shows `large_text` both as a third line under the artist and
+    // on the picture, and the card is meant to show only the title and the artist.
     if !assets.is_empty() {
         map.insert("assets".to_owned(), Value::Object(assets));
     }
@@ -132,7 +126,6 @@ mod tests {
             artist: Some("Aurora Fields".to_owned()),
             start: Some(1_800_000_000),
             end: Some(1_800_000_187),
-            album: Some("Northern Lights".to_owned()),
             image: "https://coverartarchive.org/release-group/x/front-500".to_owned(),
         }
     }
@@ -165,8 +158,7 @@ mod tests {
                         "state": "Aurora Fields",
                         "timestamps": { "start": 1_800_000_000_i64, "end": 1_800_000_187_i64 },
                         "assets": {
-                            "large_image": "https://coverartarchive.org/release-group/x/front-500",
-                            "large_text": "Northern Lights"
+                            "large_image": "https://coverartarchive.org/release-group/x/front-500"
                         }
                     }
                 }
@@ -247,44 +239,27 @@ mod tests {
     }
 
     #[test]
-    fn the_album_title_is_the_text_of_the_cover_and_nothing_else_is() {
-        // Without an album title: no text at all (no third line, no hover text).
-        let without = Activity {
-            album: None,
+    fn the_picture_has_no_text() {
+        // With the album's cover or with the logo, only the picture is sent: no `large_text`
+        // (no third line under the artist, no text on the picture) and no small picture.
+        let logo = Activity {
+            image: crate::discord::LOGO_URL.to_owned(),
             ..playing()
         };
-        let sent = parse(&set_activity(1, Some(&without), "1"));
-        let assets = &sent["args"]["activity"]["assets"];
-        assert!(assets.get("large_text").is_none(), "{assets}");
-        assert!(assets.get("large_image").is_some());
-        assert!(!sent.to_string().contains("RustMusic"), "{sent}");
-        // A one-character album title is made long enough for Discord.
-        let short = Activity {
-            album: Some("X".to_owned()),
-            ..playing()
-        };
-        let sent = parse(&set_activity(1, Some(&short), "1"));
-        assert_eq!(
-            sent["args"]["activity"]["assets"]["large_text"],
-            "X\u{200b}"
-        );
-        // A long one is cut like the other texts.
-        let long = Activity {
-            album: Some("Album ".repeat(40)),
-            ..playing()
-        };
-        let sent = parse(&set_activity(1, Some(&long), "1"));
-        let text = sent["args"]["activity"]["assets"]["large_text"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        assert!(
-            text.encode_utf16().count() <= 128 && text.ends_with('…'),
-            "{text}"
-        );
-        // Neither picture nor text: no assets at all.
+        for activity in [playing(), logo] {
+            let text = set_activity(1, Some(&activity), "1");
+            assert!(!text.contains("large_text"), "{text}");
+            let sent = parse(&text);
+            let assets = &sent["args"]["activity"]["assets"];
+            assert_eq!(
+                assets.as_object().map(|assets| assets.len()),
+                Some(1),
+                "{assets}"
+            );
+            assert_eq!(assets["large_image"], json!(activity.image));
+        }
+        // Without a picture: no assets at all.
         let bare = Activity {
-            album: None,
             image: String::new(),
             ..playing()
         };

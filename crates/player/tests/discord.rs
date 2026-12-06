@@ -32,7 +32,6 @@ fn polar_night(start: i64) -> Activity {
         artist: Some("Aurora Fields".to_owned()),
         start: Some(start),
         end: Some(start + 187),
-        album: Some("Northern Lights".to_owned()),
         image: "https://coverartarchive.org/release-group/x/front-500".to_owned(),
     }
 }
@@ -276,8 +275,8 @@ fn the_client_shows_updates_clears_and_reconnects() {
     peer.handshake();
     wait_for_status(&presence, PresenceStatus::Connected);
 
-    // A playing track: a Listening activity with a time bar, the cover, and the album's title
-    // as the cover's text.
+    // A playing track: a Listening activity with a time bar and the cover, without any text on
+    // the cover.
     let start = 1_800_000_000;
     presence.want(Some(polar_night(start)));
     let args = peer.expect_activity("the activity of a playing track");
@@ -290,8 +289,7 @@ fn the_client_shows_updates_clears_and_reconnects() {
             "state": "Aurora Fields",
             "timestamps": { "start": start, "end": start + 187 },
             "assets": {
-                "large_image": "https://coverartarchive.org/release-group/x/front-500",
-                "large_text": "Northern Lights"
+                "large_image": "https://coverartarchive.org/release-group/x/front-500"
             }
         })
     );

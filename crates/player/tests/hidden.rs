@@ -286,3 +286,37 @@ fn discord_hears_of_a_track_change_while_the_window_is_hidden() {
     hidden.logic_pass();
     assert_eq!(title(&hidden), None);
 }
+
+#[test]
+fn the_activity_sent_to_discord_has_no_picture_text_with_or_without_an_album() {
+    use rustmusic_player::discord::activity::set_activity;
+    let mut hidden = hidden_app();
+    let sent = |hidden: &Hidden| {
+        let activity = hidden.app.discord_activity().expect("an activity");
+        set_activity(1, Some(activity), "1")
+    };
+    // A track of an album.
+    hidden.play_northern_lights();
+    hidden.logic_pass();
+    let text = sent(&hidden);
+    assert!(text.contains("Polar Night"), "{text}");
+    assert!(!text.contains("large_text"), "{text}");
+    assert!(!text.contains("Northern Lights"), "{text}");
+    // A track without an album.
+    let artist = hidden
+        .app
+        .library()
+        .unwrap()
+        .library
+        .artists
+        .iter()
+        .find(|artist| artist.name == "Aurora Fields")
+        .unwrap()
+        .id
+        .clone();
+    hidden.app.play_from(&ListId::ArtistLoose(artist), 0);
+    hidden.logic_pass();
+    let text = sent(&hidden);
+    assert!(text.contains("Demo Take 3"), "{text}");
+    assert!(!text.contains("large_text"), "{text}");
+}
