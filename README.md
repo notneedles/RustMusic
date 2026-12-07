@@ -447,7 +447,9 @@ page styled like the rest of RustMusic. Five tabs inside the page bring together
   follow, pause, retry or cancel the download queue. Resolved tracks ask which available service
   to use. Completed files can play in RustMusic immediately.
 - **Catalog**: choose an installed metadata provider, search or paste a music page, browse its
-  home feed and send selected tracks to Downloads.
+  home feed and send selected tracks to Downloads. The pills over a result show one kind of
+  it (tracks, albums, playlists or artists), and the download button of an album or a playlist
+  queues all of its tracks at once.
 - **Library**: search and sort download history, play or reveal files, inspect FLAC metadata,
   apply lyrics or metadata extensions, export the list and download items again.
 - **Extensions**: install `.fext` packages with the file chooser or by dropping them on the
@@ -457,7 +459,8 @@ page styled like the rest of RustMusic. Five tabs inside the page bring together
   These are all 22 of them since 6.2.0 (6.1.1 came with 15). Install more providers from
   [Rentry](https://rentry.org/flacora).
 - **Settings**: choose the output and filename/folder layouts, default providers, automatic
-  tagging, download concurrency and helper/storage settings.
+  tagging, download concurrency and helper/storage settings. New settings put the downloads
+  in a folder per artist and album, and each extension starts on the best quality it offers.
 
 The lists of these tabs are rows as RustMusic's own. Each row has a button for what it is
 mostly there for (play, retry, cancel, download) and a **more** button whose menu holds the
@@ -767,7 +770,7 @@ that started the downloaded `rustmusic-server` start `rustmusic --server` now.
    .\RustMusic-<version>-windows-x64.exe --server                         # Windows
    ```
 
-   It logs `RustMusic 6.2.0 listening on http://127.0.0.1:8080` and runs until you stop it
+   It logs `RustMusic 6.3.0 listening on http://127.0.0.1:8080` and runs until you stop it
    (Ctrl+C, or by closing its console window). That is all: no setting is required.
    `--server --help` lists the settings.
 3. Ask for the tracks of a music folder:
@@ -818,7 +821,7 @@ All routes answer `GET` requests. Lists and errors are JSON with `snake_case` fi
 | Route      | Parameters                                   | Answer |
 | ---------- | -------------------------------------------- | ------ |
 | `/`        | none                                         | Welcome message and version. |
-| `/health`  | none                                         | `{"status": "ok", "version": "6.2.0", "online": true}` |
+| `/health`  | none                                         | `{"status": "ok", "version": "6.3.0", "online": true}` |
 | `/favicon.ico` | none                                     | The RustMusic icon (`image/x-icon`). |
 | `/tracks`  | `path`: folder                               | The tracks of the folder and the files that could not be read. |
 | `/albums`  | `path`: folder                               | The albums of the folder and the files that could not be read. |
@@ -839,10 +842,10 @@ curl http://127.0.0.1:8080/
 ```
 
 ```json
-{ "message": "Welcome to RustMusic 6.2.0", "version": "6.2.0" }
+{ "message": "Welcome to RustMusic 6.3.0", "version": "6.3.0" }
 ```
 
-`/health` answers `{"status": "ok", "version": "6.2.0", "online": true}`, where `online` says
+`/health` answers `{"status": "ok", "version": "6.3.0", "online": true}`, where `online` says
 whether the online extras are turned on. It never contacts anything.
 
 `/favicon.ico` answers the RustMusic icon, so a browser tab pointed at the server shows it. It
@@ -1133,7 +1136,7 @@ Two things can use the internet, and only when they are asked for: step 3 of `/c
 - **To whom.** Search requests go to the MusicBrainz web service (`musicbrainz.org`); cover
   images come from the Cover Art Archive (`coverartarchive.org`, which redirects to the
   Internet Archive where the images are stored). Neither needs a key or an account. Every
-  request carries the User-Agent `RustMusic/6.2.0 ( https://github.com/notneedles/RustMusic )`,
+  request carries the User-Agent `RustMusic/6.3.0 ( https://github.com/notneedles/RustMusic )`,
   as MusicBrainz asks.
 - **One request per second.** MusicBrainz asks every application to send at most one request
   per second, and blocks addresses that send more. The server sends at most one MusicBrainz
@@ -1355,7 +1358,7 @@ GitHub Actions:
   The smoke test starts `rustmusic --server` with no configuration except
   `RUSTMUSIC_ONLINE=false` and a free port; it must answer `/health` with the right version,
   refuse a foreign `Host` and list an empty folder. Pushing a tag that is exactly the
-  workspace version (for example `6.2.0`) also creates the GitHub release with the five files
+  workspace version (for example `6.3.0`) also creates the GitHub release with the five files
   and that version's section of `CHANGELOG.md` as notes, or adds the files to the release if
   it already exists. Starting the workflow by hand is a dry run that only keeps the files as
   workflow artifacts; it can build all systems, Windows, Linux (both), macOS (both), or Linux

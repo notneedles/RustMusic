@@ -6,6 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 uses version numbers of the form `MAJOR.MINOR.PATCH`. Versions before 3.0.0 were development
 versions without a changelog.
 
+## [6.3.0] - 2026-12-07
+
+A catalog's results can be shown one kind at a time, and an album or a playlist is downloaded
+whole from its row. Flacora downloads the best quality by default, and new settings sort the
+downloads into a folder per artist and album. The server, its routes and its answers are
+unchanged.
+
+### Added
+
+- A catalog's results can be shown one kind at a time: **Tracks**, **Albums**, **Playlists**
+  or **Artists**, with the pills over the list. The albums of a search no longer hide under
+  its tracks.
+- An album or a playlist of a catalog is downloaded whole from its row: its download button
+  asks the catalog for its tracks, queues them all and comes back to the list, with a notice
+  that says how many were queued.
+- **Select All Tracks** over a catalog's result selects every track of it at once.
+
+### Changed
+
+- Flacora downloads the best quality by default: each extension that lets you choose a
+  quality starts on its best one (Hi-Res where the service has it) instead of CD quality,
+  with the fallback to the next best where the extension has one. A quality you chose
+  yourself is kept; the choice shows where links are pasted and in the extension's options.
+- New Flacora settings put the downloads in a folder per artist and album (**Folder
+  Organization: Artist / Album**) instead of one folder. Settings that exist are kept.
+
 ## [6.2.0] - 2026-12-07
 
 RustMusic comes with all 22 of Flacora's extensions. **Every earlier version is deprecated:
@@ -811,6 +837,7 @@ albums and artists stay the ones of the 2.x versions, but several answers change
   (`RUSTMUSIC_HOST`) to serve other host names.
 - `GET /` returns a different welcome message and a `version` field.
 
+[6.3.0]: https://github.com/notneedles/RustMusic/releases/tag/6.3.0
 [6.2.0]: https://github.com/notneedles/RustMusic/releases/tag/6.2.0
 [6.1.1]: https://github.com/notneedles/RustMusic/releases/tag/6.1.1
 [6.1.0]: https://github.com/notneedles/RustMusic/releases/tag/6.1.0
