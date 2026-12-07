@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 uses version numbers of the form `MAJOR.MINOR.PATCH`. Versions before 3.0.0 were development
 versions without a changelog.
 
+## [6.1.1] - 2026-12-07
+
+The first published release of RustMusic 6.1. 6.1.0 was tagged but never published: with every
+extension built in, its files were about 266 MB, more than the 200 MB that the release check
+and the updater of the players already installed accept. Everything listed under 6.1.0 in
+CHANGELOG.md is in this release, with 15 of the 22 extensions built in. The server, its routes
+and its answers are unchanged.
+
+### Changed
+
+- RustMusic comes with 15 of Flacora's extensions instead of all 22, so that its files stay
+  under 200 MB and every installed player can update itself: `betterlyrics`, `cyan-dl`,
+  `deezer-web`, `doubledouble`, `flacdownloader`, `lrc-red`, `lrclib`, `lyricsplus`,
+  `monochrome`, `musicbrainz`, `musixmatch`, `odesli`, `odskyler`, `qobuz-web` and `squigly`.
+  The other seven (`amazon-web`, `apple-web`, `lucida`, `spotify-web`, `tidal-web`,
+  `ytmusic-web` and `zarz`) wait in `vendor/extensions/later` for a later release; until then
+  they are installed by hand, as before.
+- The updater accepts release files up to 512 MB (200 MB before), so that a later release can
+  come with every extension and still be installed by the players from this version on.
+
 ## [6.1.0] - 2026-12-07
 
 Flacora's page has RustMusic's own look, RustMusic comes with Flacora's extensions built in,
@@ -766,6 +786,7 @@ albums and artists stay the ones of the 2.x versions, but several answers change
   (`RUSTMUSIC_HOST`) to serve other host names.
 - `GET /` returns a different welcome message and a `version` field.
 
+[6.1.1]: https://github.com/notneedles/RustMusic/releases/tag/6.1.1
 [6.1.0]: https://github.com/notneedles/RustMusic/releases/tag/6.1.0
 [6.0.1]: https://github.com/notneedles/RustMusic/releases/tag/6.0.1
 [6.0.0]: https://github.com/notneedles/RustMusic/releases/tag/6.0.0

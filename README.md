@@ -447,7 +447,13 @@ page styled like the rest of RustMusic. Five tabs inside the page bring together
   window, configure them and check their health and available versions. RustMusic comes with
   the packages of `vendor/extensions` and installs each of them once, when Flacora first
   starts; an extension you remove stays removed, and one you already have is not replaced.
-  Install more providers from [Rentry](https://rentry.org/flacora).
+  For now these are 15 of the 22 packages: `betterlyrics`, `cyan-dl`, `deezer-web`,
+  `doubledouble`, `flacdownloader`, `lrc-red`, `lrclib`, `lyricsplus`, `monochrome`,
+  `musicbrainz`, `musixmatch`, `odesli`, `odskyler`, `qobuz-web` and `squigly`. The other seven
+  (`amazon-web`, `apple-web`, `lucida`, `spotify-web`, `tidal-web`, `ytmusic-web` and `zarz`)
+  are in `vendor/extensions/later`: with them the release files would be larger than the
+  200 MB that the players up to 6.1.0 accept
+  as an update. Install them, and more providers, from [Rentry](https://rentry.org/flacora).
 - **Settings**: choose the output and filename/folder layouts, default providers, automatic
   tagging, download concurrency and helper/storage settings.
 
@@ -554,7 +560,7 @@ and another repository that later takes the old name is never used.
 **How the download is checked.** A release counts only when it is published (not a draft or a
 pre-release) and its tag is a plain version number such as `5.5.0`. The file must be the one
 made for your system (`RustMusic-<version>-<system>.exe`, `.AppImage` or `.dmg`), at most
-200 MB, and exactly the size GitHub lists. Its SHA-256 checksum must be the one GitHub shows for
+512 MB (200 MB for the players up to 6.1.0), and exactly the size GitHub lists. Its SHA-256 checksum must be the one GitHub shows for
 the file; a file for which GitHub shows no SHA-256 checksum is not installed. The new program
 must then answer `--version` with the new version before it replaces anything:
 
@@ -754,7 +760,7 @@ that started the downloaded `rustmusic-server` start `rustmusic --server` now.
    .\RustMusic-<version>-windows-x64.exe --server                         # Windows
    ```
 
-   It logs `RustMusic 6.1.0 listening on http://127.0.0.1:8080` and runs until you stop it
+   It logs `RustMusic 6.1.1 listening on http://127.0.0.1:8080` and runs until you stop it
    (Ctrl+C, or by closing its console window). That is all: no setting is required.
    `--server --help` lists the settings.
 3. Ask for the tracks of a music folder:
@@ -805,7 +811,7 @@ All routes answer `GET` requests. Lists and errors are JSON with `snake_case` fi
 | Route      | Parameters                                   | Answer |
 | ---------- | -------------------------------------------- | ------ |
 | `/`        | none                                         | Welcome message and version. |
-| `/health`  | none                                         | `{"status": "ok", "version": "6.1.0", "online": true}` |
+| `/health`  | none                                         | `{"status": "ok", "version": "6.1.1", "online": true}` |
 | `/favicon.ico` | none                                     | The RustMusic icon (`image/x-icon`). |
 | `/tracks`  | `path`: folder                               | The tracks of the folder and the files that could not be read. |
 | `/albums`  | `path`: folder                               | The albums of the folder and the files that could not be read. |
@@ -826,10 +832,10 @@ curl http://127.0.0.1:8080/
 ```
 
 ```json
-{ "message": "Welcome to RustMusic 6.1.0", "version": "6.1.0" }
+{ "message": "Welcome to RustMusic 6.1.1", "version": "6.1.1" }
 ```
 
-`/health` answers `{"status": "ok", "version": "6.1.0", "online": true}`, where `online` says
+`/health` answers `{"status": "ok", "version": "6.1.1", "online": true}`, where `online` says
 whether the online extras are turned on. It never contacts anything.
 
 `/favicon.ico` answers the RustMusic icon, so a browser tab pointed at the server shows it. It
@@ -1120,7 +1126,7 @@ Two things can use the internet, and only when they are asked for: step 3 of `/c
 - **To whom.** Search requests go to the MusicBrainz web service (`musicbrainz.org`); cover
   images come from the Cover Art Archive (`coverartarchive.org`, which redirects to the
   Internet Archive where the images are stored). Neither needs a key or an account. Every
-  request carries the User-Agent `RustMusic/6.1.0 ( https://github.com/notneedles/RustMusic )`,
+  request carries the User-Agent `RustMusic/6.1.1 ( https://github.com/notneedles/RustMusic )`,
   as MusicBrainz asks.
 - **One request per second.** MusicBrainz asks every application to send at most one request
   per second, and blocks addresses that send more. The server sends at most one MusicBrainz
@@ -1342,7 +1348,7 @@ GitHub Actions:
   The smoke test starts `rustmusic --server` with no configuration except
   `RUSTMUSIC_ONLINE=false` and a free port; it must answer `/health` with the right version,
   refuse a foreign `Host` and list an empty folder. Pushing a tag that is exactly the
-  workspace version (for example `6.1.0`) also creates the GitHub release with the five files
+  workspace version (for example `6.1.1`) also creates the GitHub release with the five files
   and that version's section of `CHANGELOG.md` as notes, or adds the files to the release if
   it already exists. Starting the workflow by hand is a dry run that only keeps the files as
   workflow artifacts; it can build all systems, Windows, Linux (both), macOS (both), or Linux
