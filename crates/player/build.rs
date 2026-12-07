@@ -3,7 +3,8 @@
 //! icon is set at run time.
 //!
 //! Also lists the extension packages of `vendor/extensions` for the program, which carries them
-//! (see `bundled_extensions.rs` in `OUT_DIR`).
+//! (see `bundled_extensions.rs` in `OUT_DIR`). Only the packages in that folder itself: the ones
+//! in `vendor/extensions/later` wait for a release whose files may be larger.
 
 use std::path::{Path, PathBuf};
 
