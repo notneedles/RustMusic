@@ -35,6 +35,10 @@ pub enum Icon {
     Download,
     Folder,
     Up,
+    /// A small arrow pointing down, on a button that opens a menu of choices.
+    Down,
+    /// A tick: the chosen item of a menu, a selected row.
+    Check,
     Search,
     Home,
     /// A clock: what was added lately.
@@ -213,6 +217,18 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             painter,
             rect,
             &[(0.2, 0.62), (0.5, 0.32), (0.8, 0.62)],
+            stroke,
+        ),
+        Icon::Down => polyline(
+            painter,
+            rect,
+            &[(0.2, 0.36), (0.5, 0.66), (0.8, 0.36)],
+            stroke,
+        ),
+        Icon::Check => polyline(
+            painter,
+            rect,
+            &[(0.18, 0.54), (0.41, 0.76), (0.82, 0.26)],
             stroke,
         ),
         Icon::Albums => {
@@ -396,9 +412,25 @@ pub fn icon_button_scaled(
     scale: f32,
     look: IconLook,
 ) -> Response {
-    let palette = palette(ui);
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
+    paint_icon_button(ui, rect, &response, icon, scale, look);
+    hand_on_hover(&response);
+    response.on_hover_text(label)
+}
+
+/// Paints the icon button that `response` is, in `rect`: its glyph, and a soft disc behind it
+/// under the pointer.
+pub fn paint_icon_button(
+    ui: &Ui,
+    rect: Rect,
+    response: &Response,
+    icon: Icon,
+    scale: f32,
+    look: IconLook,
+) {
+    let palette = palette(ui);
+    let size = rect.width();
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         let hovered = response.hovered() && ui.is_enabled();
@@ -423,8 +455,6 @@ pub fn icon_button_scaled(
             );
         }
     }
-    hand_on_hover(&response);
-    response.on_hover_text(label)
 }
 
 /// A rounded pill button: the main action of a page (accent fill, `primary`) or a secondary
@@ -485,6 +515,185 @@ pub fn pill_button(
 /// The main button of a page, in the accent colour.
 pub fn accent_button(ui: &mut Ui, text: &str) -> Response {
     pill_button(ui, None, text, text, true)
+}
+
+/// Height of a [`dropdown`]: that of egui's own buttons in this theme, which it sits beside.
+pub const SMALL_CONTROL_HEIGHT: f32 = 30.0;
+
+/// One choice of a row of filters: a small pill, the chosen one in the accent colour. A button
+/// named after its text.
+pub fn chip(ui: &mut Ui, text: &str, chosen: bool) -> Response {
+    let palette = palette(ui);
+    let (fill, colour) = if chosen {
+        (palette.accent, palette.on_accent)
+    } else {
+        (palette.raised2, palette.text)
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font(Weight::Medium, 13.0), colour);
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(galley.size().x + 26.0, 28.0), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::Button, true, chosen, text));
+    if ui.is_rect_visible(rect) {
+        // A little brighter under the pointer, as the pill buttons.
+        let fill = if response.hovered() && !chosen {
+            fill.gamma_multiply(1.25)
+        } else {
+            fill
+        };
+        let painter = ui.painter();
+        painter.rect_filled(rect, CornerRadius::same(14), fill);
+        painter.galley(rect.center() - galley.size() / 2.0, galley, colour);
+    }
+    // The chosen one does nothing when clicked again.
+    if !chosen {
+        hand_on_hover(&response);
+    }
+    response
+}
+
+/// A button showing the chosen one of `options` with a small arrow, which opens a menu of them
+/// all (the chosen one ticked). It looks as the buttons of the theme (egui's own, as in the
+/// settings). Named `label`, which must be the only one of that name in its `ui`. Returns the
+/// option picked, when it is another.
+pub fn dropdown(ui: &mut Ui, label: &str, options: &[&str], chosen: usize) -> Option<usize> {
+    /// The room of the arrow, after the text.
+    const ARROW: f32 = 20.0;
+    let palette = palette(ui);
+    let enabled = ui.is_enabled();
+    let text = options.get(chosen).copied().unwrap_or(label);
+    let galley = one_line(
+        ui.painter(),
+        text,
+        egui::TextStyle::Button.resolve(ui.style()),
+        palette.text,
+        260.0,
+    );
+    let size = vec2(galley.size().x + 24.0 + ARROW, SMALL_CONTROL_HEIGHT);
+    // Its menu is kept open by its id: one made from its name, which what is drawn before it
+    // does not change.
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with(("dropdown", label)),
+        Sense::click(),
+    );
+    response.widget_info(|| {
+        let mut info = WidgetInfo::labeled(Role::ComboBox, enabled, label);
+        info.current_text_value = Some(text.to_owned());
+        info
+    });
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+    if ui.is_rect_visible(rect) {
+        // The fill, the corners and the line under the pointer of the theme's buttons.
+        let visuals = if open {
+            ui.visuals().widgets.hovered
+        } else {
+            *ui.style().interact(&response)
+        };
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            visuals.corner_radius,
+            visuals.weak_bg_fill,
+            visuals.bg_stroke,
+            StrokeKind::Inside,
+        );
+        painter.galley(
+            pos2(rect.left() + 14.0, rect.center().y - galley.size().y / 2.0),
+            galley,
+            palette.text,
+        );
+        let arrow = Rect::from_center_size(
+            pos2(rect.right() - 17.0, rect.center().y),
+            Vec2::splat(10.0),
+        );
+        paint_icon(painter, arrow, Icon::Down, palette.weak_text);
+    }
+    hand_on_hover(&response);
+    let mut picked = None;
+    egui::Popup::menu(&response).show(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        // As wide as its longest option, and never narrower than the other menus.
+        let widest = options
+            .iter()
+            .map(|option| {
+                ui.painter()
+                    .layout_no_wrap(
+                        (*option).to_owned(),
+                        font(Weight::Regular, 13.5),
+                        palette.text,
+                    )
+                    .size()
+                    .x
+            })
+            .fold(0.0, f32::max);
+        let width = (widest + 52.0).max(MENU_WIDTH);
+        for (index, option) in options.iter().enumerate() {
+            if menu_row(ui, option, width, Some(index == chosen)).clicked() && index != chosen {
+                picked = Some(index);
+            }
+        }
+    });
+    picked
+}
+
+/// Height of a [`text_field`] with one line of text: that of the pill buttons beside it.
+pub const TEXT_FIELD_HEIGHT: f32 = 40.0;
+
+/// A rounded text field, `width` wide, with `icon` at its left: a raised fill, and a line in
+/// the accent colour around it while it has the keyboard. The whole field is the text edit
+/// (a click anywhere on it focuses it); a multi-line one grows with its text. Returns the
+/// response of the text edit.
+pub fn text_field(ui: &mut Ui, edit: egui::TextEdit<'_>, icon: Icon, width: f32) -> Response {
+    const PADDING: i8 = 14;
+    const ICON: f32 = 16.0;
+    /// Where the text starts: after the padding, the icon and a gap.
+    const TEXT_LEFT: i8 = 39;
+    let palette = palette(ui);
+    // As the search field: on the light page the light grey of the panels, on the dark one a
+    // raised grey.
+    let fill = if ui.visuals().dark_mode {
+        palette.raised
+    } else {
+        palette.surface
+    };
+    let radius = CornerRadius::same((TEXT_FIELD_HEIGHT / 2.0) as u8);
+    // With a frame of its own, the margin belongs to the frame: it centres one line of the
+    // body font in the field's height.
+    let frame = egui::Frame::new()
+        .fill(fill)
+        .corner_radius(radius)
+        .inner_margin(egui::Margin {
+            left: TEXT_LEFT,
+            right: PADDING,
+            top: 11,
+            bottom: 10,
+        });
+    let field = ui.add(
+        edit.frame(frame)
+            .desired_width(width - f32::from(TEXT_LEFT) - f32::from(PADDING))
+            .min_size(vec2(0.0, TEXT_FIELD_HEIGHT)),
+    );
+    let rect = field.rect;
+    let icon_rect = Rect::from_center_size(
+        pos2(
+            rect.left() + f32::from(PADDING) + ICON / 2.0,
+            rect.top() + TEXT_FIELD_HEIGHT / 2.0,
+        ),
+        Vec2::splat(ICON),
+    );
+    paint_icon(ui.painter(), icon_rect, icon, palette.weak_text);
+    if field.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.5, palette.accent_text.gamma_multiply(0.7)),
+            StrokeKind::Inside,
+        );
+    }
+    field
 }
 
 /// The palette of the theme in use.
@@ -651,9 +860,18 @@ const MENU_WIDTH: f32 = 196.0;
 
 /// An item of a small menu: a row with `text`, named after it.
 pub fn menu_item(ui: &mut Ui, text: &str) -> Response {
+    menu_row(ui, text, MENU_WIDTH, None)
+}
+
+/// A row of a menu, `width` wide. In a menu of choices, `chosen` says whether it is the one
+/// in use, which has a tick at its right end.
+fn menu_row(ui: &mut Ui, text: &str, width: f32, chosen: Option<bool>) -> Response {
     let palette = palette(ui);
-    let (rect, response) = ui.allocate_exact_size(vec2(MENU_WIDTH, 28.0), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
+    response.widget_info(|| match chosen {
+        Some(chosen) => WidgetInfo::selected(Role::Button, true, chosen, text),
+        None => WidgetInfo::labeled(Role::Button, true, text),
+    });
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         if response.hovered() {
@@ -666,9 +884,29 @@ pub fn menu_item(ui: &mut Ui, text: &str) -> Response {
             font(Weight::Regular, 13.5),
             palette.text,
         );
+        if chosen == Some(true) {
+            let tick = Rect::from_center_size(
+                pos2(rect.right() - 16.0, rect.center().y),
+                Vec2::splat(12.0),
+            );
+            paint_icon(painter, tick, Icon::Check, palette.accent_text);
+        }
     }
     hand_on_hover(&response);
     response
+}
+
+/// A small grey heading over a group of menu items.
+pub fn menu_caption(ui: &mut Ui, text: &str) {
+    let palette = palette(ui);
+    let (rect, _) = ui.allocate_exact_size(vec2(MENU_WIDTH, 24.0), Sense::hover());
+    ui.painter().text(
+        pos2(rect.left() + 10.0, rect.center().y + 1.0),
+        Align2::LEFT_CENTER,
+        text,
+        font(Weight::Semibold, 11.5),
+        palette.weak_text,
+    );
 }
 
 /// A hairline between groups of menu items.
@@ -833,8 +1071,17 @@ pub fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
 /// A segmented control: one segment per option, the chosen one raised. Each segment is a
 /// button named after its text. Returns the option clicked, if any.
 pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, options: &[(T, &str)], chosen: T) -> Option<T> {
+    segmented_sized(ui, options, chosen, 96.0)
+}
+
+/// [`segmented`] with segments `segment` points wide (short texts, as numbers, need less).
+pub fn segmented_sized<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    options: &[(T, &str)],
+    chosen: T,
+    segment: f32,
+) -> Option<T> {
     let palette = palette(ui);
-    let segment = 96.0;
     let count = options.len() as f32;
     let (rect, _) = ui.allocate_exact_size(vec2(segment * count + 4.0, 32.0), Sense::hover());
     ui.painter()

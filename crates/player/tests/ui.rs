@@ -8,6 +8,8 @@
     clippy::panic
 )]
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -100,6 +102,7 @@ fn harness_with(
                         .unwrap()
                         .join("flacora"),
                 ),
+                bundled_extensions: &[],
             };
             configure(&mut options);
             PlayerApp::new(&cc.egui_ctx, options)
@@ -694,7 +697,7 @@ fn flacora_opens_all_its_sections_in_the_rustmusic_window() {
             .click();
         harness.run_ok();
         assert_eq!(harness.state().page(), &Page::Flacora);
-        assert_eq!(harness.state().flacora().section.label(), section);
+        assert_eq!(harness.state().flacora().section().label(), section);
     }
     harness.get_by_label("Use RustMusic's Music Folder");
     button(&harness, "Extensions").click();
@@ -716,6 +719,207 @@ fn flacora_works_before_choosing_a_music_folder() {
     });
     harness.get_by_label(
         "Paste track or collection links. Flacora's installed extensions handle the rest.",
+    );
+}
+
+/// Flacora's page on the sample state of [`common::fill_flacora`]: extensions, a queue with a
+/// job in every state, a history and a catalog result.
+fn flacora_filled() -> (Fixture, Harness<'static, PlayerApp>) {
+    let (fixture, mut harness, _log) = loaded();
+    wait_for(&mut harness, "Flacora's extensions and history", |app| {
+        app.flacora().app.loaded
+    });
+    let downloads = fixture._work.path().join("downloads");
+    common::fill_flacora(&mut harness.state_mut().flacora_mut().app, &downloads);
+    open_page(&mut harness, "Flacora");
+    (fixture, harness)
+}
+
+/// Clicks the button named `label` and lets the interface settle.
+fn press(harness: &mut Harness<'_, PlayerApp>, label: &str) {
+    button(harness, label).click();
+    harness.run_ok();
+}
+
+#[test]
+fn flacora_queue_rows_act_through_their_buttons_and_menus() {
+    use flacora::jobs::Status as JobStatus;
+    let (_fixture, mut harness) = flacora_filled();
+    let status = |harness: &Harness<'_, PlayerApp>, id: u64| {
+        let jobs = &harness.state().flacora().app.jobs;
+        jobs.iter()
+            .find(|job| job.id == id)
+            .map(|job| job.status.clone())
+    };
+    // The button of a waiting job cancels it; its menu then removes it from the queue.
+    assert_eq!(status(&harness, 3), Some(JobStatus::Queued));
+    press(&mut harness, "Cancel Neon Rain");
+    assert_eq!(status(&harness, 3), Some(JobStatus::Cancelled));
+    press(&mut harness, "More options for Neon Rain");
+    press(&mut harness, "Remove from Queue");
+    assert_eq!(status(&harness, 3), None);
+
+    // A job's log opens under its row.
+    press(&mut harness, "More options for Polar Night");
+    press(&mut harness, "Show Log");
+    harness.get_by_label("Nothing in the log yet.");
+
+    // The filters keep the jobs in one state.
+    press(&mut harness, "Failed");
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Button, "Polar Night")
+            .is_none()
+    );
+    button(&harness, "Slow Dance");
+    press(&mut harness, "All");
+
+    // Clearing the finished jobs says so in a notice, which takes it back.
+    press(&mut harness, "Clear Finished");
+    let ids = |harness: &Harness<'_, PlayerApp>| -> Vec<u64> {
+        let jobs = &harness.state().flacora().app.jobs;
+        jobs.iter().map(|job| job.id).collect()
+    };
+    assert_eq!(ids(&harness), [1, 2, 4]);
+    harness.get_by_label("Cleared 3 finished jobs");
+    press(&mut harness, "Undo");
+    assert_eq!(ids(&harness), [1, 2, 4, 5, 6, 7]);
+}
+
+#[test]
+fn flacora_history_rows_sort_filter_play_and_remove() {
+    let (_fixture, mut harness) = flacora_filled();
+    // The newest download is a real file of the music folder: it can be played.
+    let track = harness.state().library().unwrap().library.tracks[0].clone();
+    harness.state_mut().flacora_mut().app.history[0].files = vec![track.path.clone()];
+    press(&mut harness, "Library");
+    harness.get_by_label("8 downloads");
+
+    press(&mut harness, "Play Golden Hour");
+    let playing = harness.state().playback().current().unwrap();
+    assert_eq!(playing.path, track.path);
+
+    harness
+        .get_by_role_and_label(Role::ComboBox, "Sort the downloads")
+        .click();
+    harness.run_ok();
+    press(&mut harness, "By Title");
+    assert_eq!(
+        harness.state().flacora().app.library_sort,
+        flacora::app::LibrarySort::Title
+    );
+
+    // The downloads of one service.
+    press(&mut harness, "Qobuz");
+    harness.get_by_label("2 downloads");
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Button, "Golden Hour")
+            .is_none()
+    );
+
+    // Removing a download from the history can be taken back from the notice.
+    press(&mut harness, "More options for Last Call");
+    press(&mut harness, "Remove from History");
+    assert_eq!(harness.state().flacora().app.history.len(), 7);
+    harness.get_by_label("1 download");
+    press(&mut harness, "Undo");
+    assert_eq!(harness.state().flacora().app.history.len(), 8);
+}
+
+#[test]
+fn flacora_catalog_rows_select_tracks() {
+    let (_fixture, mut harness) = flacora_filled();
+    press(&mut harness, "Catalog");
+    let selected =
+        |harness: &Harness<'_, PlayerApp>| harness.state().flacora().app.catalog.selected.len();
+    assert_eq!(selected(&harness), 2);
+    button(&harness, "To Downloads (2)");
+    // A click on a selected track takes it out of the selection.
+    press(&mut harness, "Night Bus");
+    assert_eq!(selected(&harness), 1);
+    button(&harness, "To Downloads (1)");
+    press(&mut harness, "Night Bus");
+    assert_eq!(selected(&harness), 2);
+    press(&mut harness, "Clear Selection");
+    assert_eq!(selected(&harness), 0);
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Button, "Clear Selection")
+            .is_none()
+    );
+}
+
+#[test]
+fn flacora_extensions_show_their_options_and_confirm_removal() {
+    use flacora::app::ConfirmAction;
+    let (_fixture, mut harness) = flacora_filled();
+    press(&mut harness, "Extensions");
+    // Why an extension does not work, in its row.
+    harness.get_by_label("The site answered with HTTP 503.");
+
+    // The options of an extension open under its row.
+    press(&mut harness, "More options for Lucida");
+    press(&mut harness, "Show Options");
+    harness
+        .get_by_role_and_label(Role::ComboBox, "Quality")
+        .click();
+    harness.run_ok();
+    press(&mut harness, "CD FLAC (16-bit)");
+    let settings = &harness.state().flacora().app.settings;
+    assert_eq!(
+        settings.options.get("lucida/quality").map(String::as_str),
+        Some("cd")
+    );
+
+    // Removing asks first, in the row itself.
+    press(&mut harness, "More options for Squigly");
+    press(&mut harness, "Remove…");
+    assert_eq!(
+        harness.state().flacora().app.confirm_action,
+        Some(ConfirmAction::RemoveExtension("squigly".to_owned()))
+    );
+    button(&harness, "Remove");
+    press(&mut harness, "Cancel");
+    assert_eq!(harness.state().flacora().app.confirm_action, None);
+}
+
+#[test]
+fn flacora_settings_choose_the_file_names() {
+    let (_fixture, mut harness) = flacora_filled();
+    harness
+        .query_all_by_role_and_label(Role::Button, "Settings")
+        .last()
+        .unwrap()
+        .click();
+    harness.run_ok();
+    harness
+        .get_by_role_and_label(Role::ComboBox, "File Name")
+        .click();
+    harness.run_ok();
+    press(&mut harness, "Artist - Title");
+    let layout = harness.state().flacora().app.settings.layout;
+    assert_eq!(layout.filename, flacora::output::Filename::ArtistTitle);
+
+    // Two extensions download from Tidal: one of them can be the default.
+    harness
+        .get_by_role_and_label(Role::ComboBox, "Tidal")
+        .click();
+    harness.run_ok();
+    press(&mut harness, "Squigly");
+    let settings = &harness.state().flacora().app.settings;
+    assert_eq!(
+        settings.preferred.get("tidal").map(String::as_str),
+        Some("squigly")
+    );
+
+    // Further down the page, under the floating player until it is scrolled to.
+    button(&harness, "3").scroll_to_me();
+    harness.run_ok();
+    press(&mut harness, "3");
+    assert_eq!(
+        harness.state().flacora().app.settings.max_concurrent_jobs,
+        3
     );
 }
 

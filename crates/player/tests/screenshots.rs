@@ -14,6 +14,8 @@
     clippy::panic
 )]
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -105,6 +107,7 @@ fn make_harness_at(
                             .unwrap()
                             .join("flacora"),
                     ),
+                    bundled_extensions: &[],
                 },
             )
         })
@@ -632,4 +635,113 @@ fn show_discord_section(harness: &mut Harness<'_, PlayerApp>) {
         .scroll_to_me();
     harness.run_ok();
     settle(harness, |app| app.page() == &Page::Settings);
+}
+
+// ----- Flacora -----
+
+/// Opens a section of Flacora's page (the sidebar has a Settings button too: Flacora's tab
+/// comes after it).
+fn flacora_tab(harness: &mut Harness<'_, PlayerApp>, section: &str) {
+    harness
+        .query_all_by_role_and_label(Role::Button, section)
+        .last()
+        .unwrap()
+        .click();
+    harness.run_ok();
+    settle(harness, |app| app.flacora().section().label() == section);
+}
+
+/// Flacora's page, filled as after a while of use, in both themes and in the smallest window.
+#[test]
+#[ignore = "renders screenshots; run on demand"]
+fn flacora_screenshots() {
+    let work = tempfile::tempdir().unwrap();
+    let music = work.path().join("Music");
+    fixture::write_library(&music, true).unwrap();
+    for theme in [Theme::Dark, Theme::Light] {
+        let dark = theme == Theme::Dark;
+        let name = |name: &str| {
+            if dark {
+                name.to_owned()
+            } else {
+                format!("{name}-light")
+            }
+        };
+        let paths = AppPaths::in_folder(&work.path().join(format!("flacora-{theme:?}")));
+        write_settings(&paths, Some(&music), theme);
+        let (output, _log) = FakeOutput::with_log();
+        let mut harness = make_harness(&paths, theme, output, work.path().to_path_buf());
+        settle(&mut harness, |app| {
+            app.library().is_some() && !app.is_scanning() && app.flacora().app.loaded
+        });
+        // Empty, as at the first start.
+        click(&mut harness, "Flacora");
+        settle(&mut harness, |app| app.page() == &Page::Flacora);
+        if dark {
+            save(&mut harness, "60-flacora-empty");
+        }
+
+        let downloads = work.path().join(format!("downloads-{theme:?}"));
+        common::fill_flacora(&mut harness.state_mut().flacora_mut().app, &downloads);
+        harness.state_mut().flacora_mut().app.url.text =
+            "https://tidal.com/browse/track/251380836".to_owned();
+        settle(&mut harness, |_| true);
+        save(&mut harness, &name("61-flacora-downloads"));
+
+        if dark {
+            // The menu of a row, and the rest of the queue.
+            click(&mut harness, "More options for Neon Rain");
+            settle(&mut harness, |_| true);
+            save(&mut harness, "61b-flacora-downloads-menu");
+            harness.key_press(egui::Key::Escape);
+            harness.run_ok();
+            resize(&mut harness, SMALL);
+            settle(&mut harness, |_| true);
+            save(&mut harness, "61c-flacora-downloads-small");
+            resize(&mut harness, NORMAL);
+        }
+
+        flacora_tab(&mut harness, "Catalog");
+        save(&mut harness, &name("62-flacora-catalog"));
+
+        flacora_tab(&mut harness, "Library");
+        settle(&mut harness, |app| {
+            !app.flacora().app.library_files.is_empty()
+        });
+        save(&mut harness, &name("63-flacora-library"));
+        if dark {
+            let app = &mut harness.state_mut().flacora_mut().app;
+            let entry = &app.history[1];
+            app.track_inspector = Some((entry.date, entry.files[0].clone()));
+            settle(&mut harness, |_| true);
+            save(&mut harness, "63b-flacora-library-details");
+            harness.state_mut().flacora_mut().app.track_inspector = None;
+        }
+
+        flacora_tab(&mut harness, "Extensions");
+        if dark {
+            harness.state_mut().flacora_mut().app.extension_settings = Some("lucida".to_owned());
+            settle(&mut harness, |_| true);
+        }
+        save(&mut harness, &name("64-flacora-extensions"));
+
+        flacora_tab(&mut harness, "Settings");
+        save(&mut harness, &name("65-flacora-settings"));
+        if dark {
+            harness
+                .get_by_role_and_label(Role::ComboBox, "File Name")
+                .click();
+            harness.run_ok();
+            settle(&mut harness, |_| true);
+            save(&mut harness, "65b-flacora-settings-dropdown");
+            harness.key_press(egui::Key::Escape);
+            harness.run_ok();
+
+            // A notice with Undo, over the queue.
+            flacora_tab(&mut harness, "Downloads");
+            click(&mut harness, "Clear Finished");
+            settle(&mut harness, |app| app.flacora().app.info.is_some());
+            save(&mut harness, "66-flacora-notice");
+        }
+    }
 }

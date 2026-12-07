@@ -229,7 +229,7 @@ fn genre_and_year(album: &Album) -> Option<String> {
 
 /// A clickable full-width row at `rect`, named `label`; the caller paints it. Hover and
 /// selection are rounded fills.
-fn row_at(ui: &Ui, rect: Rect, id: Id, label: &str, selected: bool) -> Response {
+pub(crate) fn row_at(ui: &Ui, rect: Rect, id: Id, label: &str, selected: bool) -> Response {
     let palette = widgets::palette(ui);
     let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
@@ -2541,11 +2541,15 @@ impl PlayerApp {
     }
 
     pub(crate) fn notices_overlay(&mut self, ctx: &egui::Context) {
-        let above = self.update_notice(ctx);
+        let mut above = self.update_notice(ctx);
+        let palette = Palette::of(self.settings.theme);
+        // Flacora's own notices, with their buttons, while its page is the one shown.
+        if matches!(self.page, Page::Flacora) {
+            above += self.flacora.notices(ctx, &palette, above);
+        }
         if self.notices.is_empty() {
             return;
         }
-        let palette = Palette::of(self.settings.theme);
         egui::Area::new(Id::unique("notices"))
             .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -PILL_SPACE - 14.0 - above))
             .order(egui::Order::Foreground)
@@ -2568,7 +2572,7 @@ impl PlayerApp {
 }
 
 /// The rounded, raised frame of a notice.
-fn notice_frame(palette: &Palette) -> Frame {
+pub(crate) fn notice_frame(palette: &Palette) -> Frame {
     Frame::new()
         .fill(palette.raised2)
         .stroke(egui::Stroke::new(1.0, palette.separator))
@@ -2845,7 +2849,7 @@ pub(crate) fn settings_group(
 }
 
 /// A hairline between two rows of a settings group.
-fn group_hairline(ui: &mut Ui, palette: &Palette) {
+pub(crate) fn group_hairline(ui: &mut Ui, palette: &Palette) {
     ui.add_space(4.0);
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(width, 1.0), Sense::hover());

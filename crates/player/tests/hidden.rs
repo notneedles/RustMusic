@@ -70,6 +70,7 @@ fn hidden_app() -> Hidden {
                     .unwrap()
                     .join("flacora"),
             ),
+            bundled_extensions: &[],
         },
     );
     let deadline = Instant::now() + Duration::from_secs(30);

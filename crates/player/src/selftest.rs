@@ -79,6 +79,7 @@ fn self_test() -> Result<String, String> {
                         .as_ref()
                         .and_then(|file| file.parent())
                         .map(|folder| folder.join("flacora")),
+                    bundled_extensions: &[],
                 },
             );
             Ok(Box::new(SelfTest {

@@ -29,6 +29,10 @@ a music folder over HTTP, on this computer only unless RUSTMUSIC_HOST says other
 until it is stopped (Ctrl+C, or closing its console window). Exit status 0 after a normal
 stop, 1 on any error.";
 
+// `BUNDLED_EXTENSIONS`: the extension packages of vendor/extensions, listed by build.rs. Only
+// this program carries them, not the library or its tests.
+include!(concat!(env!("OUT_DIR"), "/bundled_extensions.rs"));
+
 /// On Windows, gives the command-line options a console to print to; nothing elsewhere.
 fn console(allocate: bool) {
     #[cfg(windows)]
@@ -57,7 +61,7 @@ fn main() -> ExitCode {
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     match arguments.as_slice() {
-        [] => rustmusic_player::run(),
+        [] => rustmusic_player::run(BUNDLED_EXTENSIONS),
         ["--self-test"] => rustmusic_player::selftest::run(),
         ["--update"] => {
             console(false);

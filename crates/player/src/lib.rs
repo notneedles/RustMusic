@@ -30,6 +30,7 @@ pub mod covers;
 pub mod discord;
 pub mod fixture;
 pub mod flacora;
+pub mod flacora_setup;
 pub mod folder_picker;
 pub mod formats;
 pub mod layout;
@@ -83,7 +84,10 @@ pub fn native_options(paths: &AppPaths) -> eframe::NativeOptions {
 /// an update, the new program is started once the window loop has returned and the
 /// application is gone (on Linux the new copy can then take the media controls' name, which
 /// the old one held until then).
-pub fn run() -> ExitCode {
+///
+/// `bundled_extensions` are the extension packages built into the program, which Flacora
+/// installs once each.
+pub fn run(bundled_extensions: flacora_setup::BundledExtensions) -> ExitCode {
     // What earlier updates left next to the program, removed quietly.
     update::clean_leftovers_in_background();
     let paths = AppPaths::system();
@@ -104,6 +108,7 @@ pub fn run() -> ExitCode {
             );
             let mut options = AppOptions::new(Box::new(output));
             options.paths = paths;
+            options.bundled_extensions = bundled_extensions;
             options.media =
                 media.map(|media| Box::new(media) as Box<dyn media::SystemMediaControls>);
             let mut app = PlayerApp::new(&cc.egui_ctx, options);

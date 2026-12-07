@@ -22,6 +22,8 @@ pub const QUEUE_FILE: &str = "queue.json";
 /// Name of the file that keeps the window's size and position (written by eframe), next to
 /// the settings.
 pub const WINDOW_FILE: &str = "window.ron";
+/// Name of the folder of Flacora's extensions, settings and download history.
+pub const FLACORA_FOLDER: &str = "flacora";
 
 /// Light or dark look.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -142,6 +144,11 @@ pub struct AppPaths {
     pub queue_file: Option<PathBuf>,
     /// The window's size, position and maximised state.
     pub window_file: Option<PathBuf>,
+    /// Flacora's extensions, settings and download history.
+    pub flacora_folder: Option<PathBuf>,
+    /// The standalone Flacora's data folder, copied into `flacora_folder` when that folder does
+    /// not exist yet (the first start of a RustMusic that keeps Flacora's data itself).
+    pub flacora_import: Option<PathBuf>,
 }
 
 impl AppPaths {
@@ -153,6 +160,10 @@ impl AppPaths {
     ///   `~/Library/Caches/RustMusic/library-cache.json`;
     /// * Windows: `%APPDATA%\RustMusic\config\settings.json` and
     ///   `%LOCALAPPDATA%\RustMusic\cache\library-cache.json`.
+    ///
+    /// Flacora's data is in `flacora` in the per-user data folder: `~/.local/share/rustmusic`
+    /// on Linux, `~/Library/Application Support/RustMusic` on macOS and
+    /// `%LOCALAPPDATA%\RustMusic\data` on Windows.
     pub fn system() -> Self {
         match directories::ProjectDirs::from("", "", "RustMusic") {
             Some(dirs) => Self {
@@ -160,6 +171,8 @@ impl AppPaths {
                 cache_file: Some(dirs.cache_dir().join(CACHE_FILE)),
                 queue_file: Some(dirs.config_dir().join(QUEUE_FILE)),
                 window_file: Some(dirs.config_dir().join(WINDOW_FILE)),
+                flacora_folder: Some(dirs.data_local_dir().join(FLACORA_FOLDER)),
+                flacora_import: Some(flacora::store::Paths::detect().root),
             },
             None => {
                 log::warn!("no home folder: settings and the library cache are not kept");
@@ -175,6 +188,9 @@ impl AppPaths {
             cache_file: Some(folder.join(CACHE_FILE)),
             queue_file: Some(folder.join(QUEUE_FILE)),
             window_file: Some(folder.join(WINDOW_FILE)),
+            flacora_folder: Some(folder.join(FLACORA_FOLDER)),
+            // Never the standalone Flacora's data: the tests stay on their own files.
+            flacora_import: None,
         }
     }
 

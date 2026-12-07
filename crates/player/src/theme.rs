@@ -44,6 +44,8 @@ pub struct Palette {
     pub separator: Color32,
     pub placeholder: Color32,
     pub warning: Color32,
+    /// Something that works (an extension that is online), as a mark or as text.
+    pub positive: Color32,
     /// Shadows under cards and the player bar.
     pub shadow: Color32,
     /// The floating player (painted at [`PILL_OPACITY`] over the page).
@@ -67,6 +69,7 @@ impl Palette {
         separator: Color32::from_rgba_premultiplied(24, 24, 24, 24),
         placeholder: Color32::from_rgb(0x1c, 0x1c, 0x1e),
         warning: Color32::from_rgb(0xff, 0xb3, 0x40),
+        positive: Color32::from_rgb(0x30, 0xd1, 0x58),
         shadow: Color32::from_black_alpha(160),
         pill: Color32::from_rgb(0x1e, 0x1e, 0x21),
     };
@@ -87,6 +90,7 @@ impl Palette {
         separator: Color32::from_black_alpha(26),
         placeholder: Color32::from_rgb(0xe5, 0xe5, 0xea),
         warning: Color32::from_rgb(0x9a, 0x52, 0x00),
+        positive: Color32::from_rgb(0x1a, 0x7f, 0x37),
         shadow: Color32::from_black_alpha(36),
         pill: Color32::from_rgb(0xf6, 0xf6, 0xf8),
     };
@@ -318,6 +322,7 @@ mod tests {
                 assert!(contrast(palette.faint_text, ground) >= 4.5, "{palette:?}");
                 assert!(contrast(palette.accent_text, ground) >= 4.5, "{palette:?}");
                 assert!(contrast(palette.warning, ground) >= 4.5, "{palette:?}");
+                assert!(contrast(palette.positive, ground) >= 4.5, "{palette:?}");
             }
             assert!(
                 contrast(palette.text, palette.raised2) >= 7.0,

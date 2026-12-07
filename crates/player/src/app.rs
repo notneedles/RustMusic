@@ -60,8 +60,11 @@ pub struct AppOptions {
     /// Whether the Discord program may be told what is playing (the real program only; never
     /// the tests, the self-test or the screenshots, whatever the settings say).
     pub discord_allowed: bool,
-    /// Override Flacora's data folder (tests); the platform's usual folder when `None`.
+    /// Override Flacora's data folder (tests); [`AppPaths::flacora_folder`] when `None`.
     pub flacora_home: Option<PathBuf>,
+    /// The extension packages built into the program, installed into Flacora once each (the
+    /// real program; none in the tests, the self-test or the screenshots).
+    pub bundled_extensions: crate::flacora_setup::BundledExtensions,
 }
 
 impl AppOptions {
@@ -79,6 +82,7 @@ impl AppOptions {
             updates_allowed: true,
             discord_allowed: true,
             flacora_home: None,
+            bundled_extensions: &[],
         }
     }
 }
@@ -447,9 +451,19 @@ impl PlayerApp {
             .queue_file
             .as_deref()
             .and_then(SavedQueue::load);
+        // The standalone Flacora's data is only copied into RustMusic's own Flacora folder.
+        let flacora_import = if options.flacora_home.is_none() {
+            options.paths.flacora_import.clone()
+        } else {
+            None
+        };
         let flacora = crate::flacora::FlacoraState::new(
             ctx,
-            options.flacora_home,
+            options
+                .flacora_home
+                .or_else(|| options.paths.flacora_folder.clone()),
+            flacora_import,
+            options.bundled_extensions,
             settings.music_folder.clone(),
         );
         let mut app = Self {
@@ -552,6 +566,11 @@ impl PlayerApp {
     /// Flacora's state (the page, tests and background integration).
     pub fn flacora(&self) -> &crate::flacora::FlacoraState {
         &self.flacora
+    }
+
+    /// Flacora's state, to put a queue or a history in it (tests and screenshots).
+    pub fn flacora_mut(&mut self) -> &mut crate::flacora::FlacoraState {
+        &mut self.flacora
     }
 
     pub fn is_scanning(&self) -> bool {
@@ -1201,9 +1220,9 @@ impl PlayerApp {
     /// update check and its result, what the system's media panel shows, and saving the queue. It reads no input and no input time
     /// (while the window is hidden, both are those of the last frame shown).
     pub fn tick(&mut self, ctx: &egui::Context) {
-        self.flacora.poll();
+        self.flacora.poll(ctx);
         self.flacora
-            .sync_music_folder(self.settings.music_folder.clone());
+            .sync_music_folder(self.settings.music_folder.as_deref());
         if std::mem::take(&mut self.flacora.music_changed)
             && self.flacora.app.settings.use_music_folder
         {
@@ -1493,12 +1512,11 @@ impl PlayerApp {
         self.page_scroll_rect = None;
         self.search_field_geometry = None;
         self.detail_picture = None;
-        if self.library.is_none() && self.loader.is_none() && !matches!(self.page, Page::Flacora) {
+        let in_flacora = matches!(self.page, Page::Flacora);
+        self.flacora.set_visible(in_flacora);
+        if self.library.is_none() && self.loader.is_none() && !in_flacora {
             self.welcome(ui);
         } else {
-            if matches!(self.page, Page::Flacora) {
-                self.flacora.select_visible();
-            }
             self.sidebar(ui);
             if self.show_queue {
                 self.queue_panel(ui);
