@@ -54,6 +54,13 @@ RustMusic updates itself in place (see [Updates](#updates)), so keep it in a fol
 own user can write to: your Downloads, Desktop or home folder, a folder of your own for
 programs, or the Applications folder on macOS.
 
+**Every version before 6.2.0 is deprecated: use 6.2.0 or later**, which comes with all of
+Flacora's extensions. Players up to 6.1.0 cannot update themselves to it: its files are larger
+than the 200 MB their updater accepts, so they say that the new version "could not be
+installed". Download it by hand once as described here; it replaces the old program (which you
+can delete, after closing the old player), and updates itself from then on. RustMusic 6.1.1
+updates itself to 6.2.0.
+
 Players up to 5.4.2 cannot update themselves to 5.5.0 or later: they say that the new version
 is "not yet for this system". Download it by hand once as described here; it replaces the old
 folder (which you can delete, after closing the old player), and updates itself from then on.
@@ -447,13 +454,8 @@ page styled like the rest of RustMusic. Five tabs inside the page bring together
   window, configure them and check their health and available versions. RustMusic comes with
   the packages of `vendor/extensions` and installs each of them once, when Flacora first
   starts; an extension you remove stays removed, and one you already have is not replaced.
-  For now these are 15 of the 22 packages: `betterlyrics`, `cyan-dl`, `deezer-web`,
-  `doubledouble`, `flacdownloader`, `lrc-red`, `lrclib`, `lyricsplus`, `monochrome`,
-  `musicbrainz`, `musixmatch`, `odesli`, `odskyler`, `qobuz-web` and `squigly`. The other seven
-  (`amazon-web`, `apple-web`, `lucida`, `spotify-web`, `tidal-web`, `ytmusic-web` and `zarz`)
-  are in `vendor/extensions/later`: with them the release files would be larger than the
-  200 MB that the players up to 6.1.0 accept
-  as an update. Install them, and more providers, from [Rentry](https://rentry.org/flacora).
+  These are all 22 of them since 6.2.0 (6.1.1 came with 15). Install more providers from
+  [Rentry](https://rentry.org/flacora).
 - **Settings**: choose the output and filename/folder layouts, default providers, automatic
   tagging, download concurrency and helper/storage settings.
 
@@ -532,6 +534,11 @@ folders. Turning it on again looks again for the covers that were missing. (The 
 new version is a separate switch; see [Updates](#updates).)
 
 ## Updates
+
+RustMusic keeps itself up to date. Every version before 6.2.0 is deprecated: the players
+from 5.5.0 to 6.1.0 cannot update to 6.2.0 or later, whose files are larger than the 200 MB
+they accept (they say that it could not be installed). Download 6.2.0 or later by hand once,
+as described in [Download and run](#download-and-run); RustMusic 6.1.1 updates itself.
 
 RustMusic 5.5.0 and later keep themselves up to date. Players up to 5.4.2 cannot update to
 5.5.0, because releases no longer have the archives they look for: they say that 5.5.0 is
@@ -760,7 +767,7 @@ that started the downloaded `rustmusic-server` start `rustmusic --server` now.
    .\RustMusic-<version>-windows-x64.exe --server                         # Windows
    ```
 
-   It logs `RustMusic 6.1.1 listening on http://127.0.0.1:8080` and runs until you stop it
+   It logs `RustMusic 6.2.0 listening on http://127.0.0.1:8080` and runs until you stop it
    (Ctrl+C, or by closing its console window). That is all: no setting is required.
    `--server --help` lists the settings.
 3. Ask for the tracks of a music folder:
@@ -811,7 +818,7 @@ All routes answer `GET` requests. Lists and errors are JSON with `snake_case` fi
 | Route      | Parameters                                   | Answer |
 | ---------- | -------------------------------------------- | ------ |
 | `/`        | none                                         | Welcome message and version. |
-| `/health`  | none                                         | `{"status": "ok", "version": "6.1.1", "online": true}` |
+| `/health`  | none                                         | `{"status": "ok", "version": "6.2.0", "online": true}` |
 | `/favicon.ico` | none                                     | The RustMusic icon (`image/x-icon`). |
 | `/tracks`  | `path`: folder                               | The tracks of the folder and the files that could not be read. |
 | `/albums`  | `path`: folder                               | The albums of the folder and the files that could not be read. |
@@ -832,10 +839,10 @@ curl http://127.0.0.1:8080/
 ```
 
 ```json
-{ "message": "Welcome to RustMusic 6.1.1", "version": "6.1.1" }
+{ "message": "Welcome to RustMusic 6.2.0", "version": "6.2.0" }
 ```
 
-`/health` answers `{"status": "ok", "version": "6.1.1", "online": true}`, where `online` says
+`/health` answers `{"status": "ok", "version": "6.2.0", "online": true}`, where `online` says
 whether the online extras are turned on. It never contacts anything.
 
 `/favicon.ico` answers the RustMusic icon, so a browser tab pointed at the server shows it. It
@@ -1126,7 +1133,7 @@ Two things can use the internet, and only when they are asked for: step 3 of `/c
 - **To whom.** Search requests go to the MusicBrainz web service (`musicbrainz.org`); cover
   images come from the Cover Art Archive (`coverartarchive.org`, which redirects to the
   Internet Archive where the images are stored). Neither needs a key or an account. Every
-  request carries the User-Agent `RustMusic/6.1.1 ( https://github.com/notneedles/RustMusic )`,
+  request carries the User-Agent `RustMusic/6.2.0 ( https://github.com/notneedles/RustMusic )`,
   as MusicBrainz asks.
 - **One request per second.** MusicBrainz asks every application to send at most one request
   per second, and blocks addresses that send more. The server sends at most one MusicBrainz
@@ -1348,7 +1355,7 @@ GitHub Actions:
   The smoke test starts `rustmusic --server` with no configuration except
   `RUSTMUSIC_ONLINE=false` and a free port; it must answer `/health` with the right version,
   refuse a foreign `Host` and list an empty folder. Pushing a tag that is exactly the
-  workspace version (for example `6.1.1`) also creates the GitHub release with the five files
+  workspace version (for example `6.2.0`) also creates the GitHub release with the five files
   and that version's section of `CHANGELOG.md` as notes, or adds the files to the release if
   it already exists. Starting the workflow by hand is a dry run that only keeps the files as
   workflow artifacts; it can build all systems, Windows, Linux (both), macOS (both), or Linux

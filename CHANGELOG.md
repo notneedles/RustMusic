@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 uses version numbers of the form `MAJOR.MINOR.PATCH`. Versions before 3.0.0 were development
 versions without a changelog.
 
+## [6.2.0] - 2026-12-07
+
+RustMusic comes with all 22 of Flacora's extensions. **Every earlier version is deprecated:
+use 6.2.0 or later.**
+
+Players up to 6.1.0 cannot update themselves to this version: its files are about 265 to
+285 MB, more than the 200 MB their updater accepts, and they say that 6.2.0 could not be
+installed. Download this version once by hand (see the README); from then on it updates
+itself. RustMusic 6.1.1 updates itself to it. The server, its routes and its answers are
+unchanged.
+
+### Changed
+
+- All 22 of Flacora's extensions are built in: `amazon-web`, `apple-web`, `lucida`,
+  `spotify-web`, `tidal-web`, `ytmusic-web` and `zarz` join the 15 that came with 6.1.1. As
+  before, each is installed once when Flacora first starts, an extension you removed is not
+  installed again, and one you already have is not replaced.
+- A release file may be up to 500 MB (200 MB before), within the 512 MB that the updater
+  accepts since 6.1.1.
+
+### Deprecated
+
+- Every version before 6.2.0. The players up to 6.1.0 cannot install this version or a later
+  one by themselves; the older ones had already stopped (see 5.5.0).
+
 ## [6.1.1] - 2026-12-07
 
 The first published release of RustMusic 6.1. 6.1.0 was tagged but never published: with every
@@ -786,6 +811,7 @@ albums and artists stay the ones of the 2.x versions, but several answers change
   (`RUSTMUSIC_HOST`) to serve other host names.
 - `GET /` returns a different welcome message and a `version` field.
 
+[6.2.0]: https://github.com/notneedles/RustMusic/releases/tag/6.2.0
 [6.1.1]: https://github.com/notneedles/RustMusic/releases/tag/6.1.1
 [6.1.0]: https://github.com/notneedles/RustMusic/releases/tag/6.1.0
 [6.0.1]: https://github.com/notneedles/RustMusic/releases/tag/6.0.1
