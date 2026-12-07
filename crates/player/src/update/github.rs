@@ -31,8 +31,8 @@ pub const RELEASES_PAGE: &str = "https://github.com/notneedles/RustMusic/release
 pub const API_VERSION: &str = "2022-11-28";
 /// Largest release description accepted.
 pub const MAX_RELEASE_BYTES: u64 = 1024 * 1024;
-/// Largest release file accepted. Versions up to 6.1.0 accept 200 MiB: a release they must be
-/// able to install stays under that (the release workflow checks 200 MB).
+/// Largest release file accepted. The players up to 6.1.0 accepted 200 MiB, which is why they
+/// cannot install the releases from 6.2.0 on (larger, with every extension built in).
 pub const MAX_PACKAGE_BYTES: u64 = 512 * 1024 * 1024;
 /// Time allowed to open a connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
