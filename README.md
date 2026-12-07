@@ -444,15 +444,29 @@ page styled like the rest of RustMusic. Five tabs inside the page bring together
 - **Library**: search and sort download history, play or reveal files, inspect FLAC metadata,
   apply lyrics or metadata extensions, export the list and download items again.
 - **Extensions**: install `.fext` packages with the file chooser or by dropping them on the
-  window, configure them and check their health and available versions. Install providers from
-  [Rentry](https://rentry.org/flacora); services are not built into the program without packages.
+  window, configure them and check their health and available versions. RustMusic comes with
+  the packages of `vendor/extensions` and installs each of them once, when Flacora first
+  starts; an extension you remove stays removed, and one you already have is not replaced.
+  Install more providers from [Rentry](https://rentry.org/flacora).
 - **Settings**: choose the output and filename/folder layouts, default providers, automatic
   tagging, download concurrency and helper/storage settings.
 
+The lists of these tabs are rows as RustMusic's own. Each row has a button for what it is
+mostly there for (play, retry, cancel, download) and a **more** button whose menu holds the
+rest; a right click on the row opens the same menu, and a double click plays a downloaded
+track. What Flacora did, or could not do, shows in a notice just above the player, with
+**Undo** where it applies.
+
 The theme follows RustMusic's light or dark setting. Flacora's extensions, preferences and history
-are shared with standalone Flacora in its normal per-user data folder. Downloads default to
-`Music/Flacora`. Enable **Use RustMusic's Music Folder** under Flacora Settings to place new
-tracks straight into the player's current library (its normal folder watcher then discovers them).
+are kept in RustMusic's own data folder, in `flacora`: `%LOCALAPPDATA%\RustMusic\data\flacora` on
+Windows, `~/Library/Application Support/RustMusic/flacora` on macOS and
+`~/.local/share/rustmusic/flacora` on Linux. The first time, RustMusic copies the standalone
+Flacora's data folder there, if there is one; from then on the two are separate.
+
+Downloads go to RustMusic's music folder: **Use RustMusic's Music Folder** is on from the start,
+so new tracks land in the player's library and its folder watcher discovers them. Turn it off
+under Flacora Settings to choose another folder. Until a music folder is chosen, downloads go to
+`Music/Flacora`.
 
 Flacora only downloads content your installed extensions and their services permit. Keep to the
 services' terms and applicable copyright laws; no music service account is required by Flacora
@@ -740,7 +754,7 @@ that started the downloaded `rustmusic-server` start `rustmusic --server` now.
    .\RustMusic-<version>-windows-x64.exe --server                         # Windows
    ```
 
-   It logs `RustMusic 6.0.1 listening on http://127.0.0.1:8080` and runs until you stop it
+   It logs `RustMusic 6.1.0 listening on http://127.0.0.1:8080` and runs until you stop it
    (Ctrl+C, or by closing its console window). That is all: no setting is required.
    `--server --help` lists the settings.
 3. Ask for the tracks of a music folder:
@@ -791,7 +805,7 @@ All routes answer `GET` requests. Lists and errors are JSON with `snake_case` fi
 | Route      | Parameters                                   | Answer |
 | ---------- | -------------------------------------------- | ------ |
 | `/`        | none                                         | Welcome message and version. |
-| `/health`  | none                                         | `{"status": "ok", "version": "6.0.1", "online": true}` |
+| `/health`  | none                                         | `{"status": "ok", "version": "6.1.0", "online": true}` |
 | `/favicon.ico` | none                                     | The RustMusic icon (`image/x-icon`). |
 | `/tracks`  | `path`: folder                               | The tracks of the folder and the files that could not be read. |
 | `/albums`  | `path`: folder                               | The albums of the folder and the files that could not be read. |
@@ -812,10 +826,10 @@ curl http://127.0.0.1:8080/
 ```
 
 ```json
-{ "message": "Welcome to RustMusic 6.0.1", "version": "6.0.1" }
+{ "message": "Welcome to RustMusic 6.1.0", "version": "6.1.0" }
 ```
 
-`/health` answers `{"status": "ok", "version": "6.0.1", "online": true}`, where `online` says
+`/health` answers `{"status": "ok", "version": "6.1.0", "online": true}`, where `online` says
 whether the online extras are turned on. It never contacts anything.
 
 `/favicon.ico` answers the RustMusic icon, so a browser tab pointed at the server shows it. It
@@ -1106,7 +1120,7 @@ Two things can use the internet, and only when they are asked for: step 3 of `/c
 - **To whom.** Search requests go to the MusicBrainz web service (`musicbrainz.org`); cover
   images come from the Cover Art Archive (`coverartarchive.org`, which redirects to the
   Internet Archive where the images are stored). Neither needs a key or an account. Every
-  request carries the User-Agent `RustMusic/6.0.1 ( https://github.com/notneedles/RustMusic )`,
+  request carries the User-Agent `RustMusic/6.1.0 ( https://github.com/notneedles/RustMusic )`,
   as MusicBrainz asks.
 - **One request per second.** MusicBrainz asks every application to send at most one request
   per second, and blocks addresses that send more. The server sends at most one MusicBrainz
@@ -1328,7 +1342,7 @@ GitHub Actions:
   The smoke test starts `rustmusic --server` with no configuration except
   `RUSTMUSIC_ONLINE=false` and a free port; it must answer `/health` with the right version,
   refuse a foreign `Host` and list an empty folder. Pushing a tag that is exactly the
-  workspace version (for example `6.0.1`) also creates the GitHub release with the five files
+  workspace version (for example `6.1.0`) also creates the GitHub release with the five files
   and that version's section of `CHANGELOG.md` as notes, or adds the files to the release if
   it already exists. Starting the workflow by hand is a dry run that only keeps the files as
   workflow artifacts; it can build all systems, Windows, Linux (both), macOS (both), or Linux

@@ -5304,7 +5304,7 @@ dependencies = [
 
 [[package]]
 name = "rustmusic"
-version = "6.0.1"
+version = "6.1.0"
 dependencies = [
  "directories",
  "dunce",
@@ -5339,7 +5339,7 @@ dependencies = [
 
 [[package]]
 name = "rustmusic-core"
-version = "6.0.1"
+version = "6.1.0"
 dependencies = [
  "actix-web",
  "dunce",
@@ -5356,7 +5356,7 @@ dependencies = [
 
 [[package]]
 name = "rustmusic-server"
-version = "6.0.1"
+version = "6.1.0"
 dependencies = [
  "actix-cors",
  "actix-files",

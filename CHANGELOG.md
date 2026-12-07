@@ -6,6 +6,66 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 uses version numbers of the form `MAJOR.MINOR.PATCH`. Versions before 3.0.0 were development
 versions without a changelog.
 
+## [6.1.0] - 2026-12-07
+
+Flacora's page has RustMusic's own look, RustMusic comes with Flacora's extensions built in,
+and Flacora keeps its data in RustMusic's own folder. Its Library section no longer keeps a
+processor busy while it is open. The server, its routes and its answers are unchanged.
+
+### Added
+
+- RustMusic comes with Flacora's extensions: the packages of `vendor/extensions` are built into
+  the program and installed once each when Flacora first starts, in the background. An
+  extension you remove is not installed again, and one you already have is not replaced.
+
+### Changed
+
+- Flacora keeps its extensions, settings and download history in RustMusic's own data folder
+  (`flacora` in it) instead of sharing the standalone Flacora's. The first start copies the
+  standalone Flacora's data there, so nothing has to be installed again.
+- Downloads go to RustMusic's music folder from the start: **Use RustMusic's Music Folder** is
+  on in new Flacora settings. Settings copied from the standalone Flacora are kept as they were.
+- Flacora's page has RustMusic's own look throughout. The queue, a catalog's results, the
+  download history and the extensions are rows separated by hairlines, as RustMusic's lists:
+  a cover, a title over a grey line, the state at the right, one button for what the row is
+  mostly there for (play, retry, cancel, download) and a **more** menu with the rest, which a
+  right click on the row opens too. A double click plays a downloaded track. The buttons are
+  RustMusic's own (the rounded ones of its settings, and its accent button for what a line is
+  there for), the fields are rounded as the search field, the choices (the downloader, a
+  quality, the file names, the sort order) are buttons that open a menu with the one in use
+  ticked, the filters are pills with the chosen one in the accent colour, and the settings are
+  grouped as RustMusic's own, with its switches.
+- A download's progress fills the line under its row; a job that gives no figure shows a
+  stretch moving along it.
+- The tabs of Flacora's sections stay in place while the page scrolls, and each section keeps
+  its own place in its list.
+- Flacora's notices (what was done, with **Undo** where it applies, and what went wrong) show
+  just above the floating player, as RustMusic's own, instead of at the end of the page. A
+  notice stays while the pointer is on it.
+- The Extensions section says when the version feed knows a newer version of an extension,
+  beside its name, and each extension has a coloured mark for its state (online in green).
+- The Catalog section shows a home feed under the headings of its sections.
+- A queue with several downloads waiting has **Cancel All…**, which asks first.
+
+### Fixed
+
+- With Flacora's Library section open, RustMusic no longer looks at every file of the download
+  history again at each frame, which kept a processor busy and the window redrawing for as
+  long as the section was shown. The files are looked at when the section opens.
+- A long queue or download history is as cheap to show as the rows in view: the rows out of
+  view are not laid out, and their covers are not loaded.
+- Flacora's covers take far less graphics memory: they are kept at the size they are shown at,
+  not at the size they were downloaded at. A cover that had been dropped to make room is
+  loaded again when its row comes back into view; it stayed empty before.
+- Flacora's notices go away on time by themselves, not at the next move of the pointer.
+- The history loading at the start is no longer taken for a new download, which scanned the
+  music folder a second time; a download landing in a full history (500 entries) now is.
+- The services of the Library section keep their order; they could change place from one
+  frame to the next.
+- **Default extensions** in Flacora's settings names the chosen extension, not its identifier.
+- A catalog item with no detail is shown as "Track", not "Track · Track".
+- Enter in the links field starts the download without leaving an empty line in the field.
+
 ## [6.0.1] - 2026-12-06
 
 The first published release of RustMusic 6: Flacora, the lossless downloader, is a page of its
@@ -706,6 +766,7 @@ albums and artists stay the ones of the 2.x versions, but several answers change
   (`RUSTMUSIC_HOST`) to serve other host names.
 - `GET /` returns a different welcome message and a `version` field.
 
+[6.1.0]: https://github.com/notneedles/RustMusic/releases/tag/6.1.0
 [6.0.1]: https://github.com/notneedles/RustMusic/releases/tag/6.0.1
 [6.0.0]: https://github.com/notneedles/RustMusic/releases/tag/6.0.0
 [5.5.1]: https://github.com/notneedles/RustMusic/releases/tag/5.5.1
