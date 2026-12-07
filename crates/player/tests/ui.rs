@@ -848,6 +848,56 @@ fn flacora_catalog_rows_select_tracks() {
             .query_by_role_and_label(Role::Button, "Clear Selection")
             .is_none()
     );
+    // Every track of the result at once.
+    press(&mut harness, "Select All Tracks");
+    assert_eq!(selected(&harness), 3);
+    button(&harness, "To Downloads (3)");
+    press(&mut harness, "Clear Selection");
+}
+
+#[test]
+fn flacora_catalog_results_are_filtered_by_kind_and_albums_download_whole() {
+    let (_fixture, mut harness) = flacora_filled();
+    press(&mut harness, "Catalog");
+    let rows = |harness: &Harness<'_, PlayerApp>, label: &str| {
+        harness
+            .query_all_by_role_and_label(Role::Button, label)
+            .count()
+    };
+    // The result has tracks, albums and an artist; a track and an album share a name.
+    assert_eq!(rows(&harness, "Polar Night"), 1);
+    assert_eq!(rows(&harness, "Night Shift"), 2);
+    assert_eq!(rows(&harness, "Nightfall Collective"), 1);
+
+    // Only the albums (the sidebar has an Albums button too: the filter comes after it).
+    harness
+        .query_all_by_role_and_label(Role::Button, "Albums")
+        .last()
+        .unwrap()
+        .click();
+    harness.run_ok();
+    assert_eq!(rows(&harness, "Polar Night"), 0);
+    assert_eq!(rows(&harness, "Night Shift"), 1);
+    assert_eq!(rows(&harness, "Northern Lights"), 1);
+    assert_eq!(rows(&harness, "Nightfall Collective"), 0);
+    // Tracks are what can be selected: nothing to select among albums.
+    assert_eq!(rows(&harness, "Select All Tracks"), 0);
+
+    // An album's button asks the catalog for its tracks, to download them all. The catalog
+    // of the tests has no program to run, and says so.
+    press(&mut harness, "Download all of Northern Lights");
+    assert_eq!(
+        harness.state().flacora().app.catalog.error.as_deref(),
+        Some("The catalog extension has no build for this computer.")
+    );
+    assert_eq!(harness.state().flacora().app.jobs.len(), 7);
+
+    // An artist has no such button; all kinds again.
+    press(&mut harness, "All");
+    assert_eq!(rows(&harness, "Polar Night"), 1);
+    assert_eq!(rows(&harness, "Download all of Nightfall Collective"), 0);
+    assert_eq!(rows(&harness, "Download all of Night Shift"), 1);
+    assert_eq!(rows(&harness, "Download Night Shift now"), 1);
 }
 
 #[test]
@@ -857,6 +907,13 @@ fn flacora_extensions_show_their_options_and_confirm_removal() {
     press(&mut harness, "Extensions");
     // Why an extension does not work, in its row.
     harness.get_by_label("The site answered with HTTP 503.");
+
+    // The best quality is the choice until the user makes another.
+    let quality = |harness: &Harness<'_, PlayerApp>| {
+        let settings = &harness.state().flacora().app.settings;
+        settings.options.get("lucida/quality").cloned()
+    };
+    assert_eq!(quality(&harness).as_deref(), Some("hires"));
 
     // The options of an extension open under its row.
     press(&mut harness, "More options for Lucida");

@@ -7,6 +7,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use flacora::output::{Folders, Layout};
 use flacora::store::{self, Paths, Settings};
 
 /// The extension packages built into the program: each file name with its bytes.
@@ -123,6 +124,11 @@ fn write_default_settings(paths: &Paths, music_folder: Option<&Path>) {
     }
     let mut settings = Settings {
         use_music_folder: true,
+        // A folder per artist with a folder per album in it, as a music folder is kept.
+        layout: Layout {
+            folders: Folders::ArtistAlbum,
+            ..Layout::default()
+        },
         ..Settings::default()
     };
     if let Some(folder) = music_folder {
@@ -269,6 +275,8 @@ mod tests {
         let settings = store::load_settings(&Paths { root: home });
         assert!(settings.use_music_folder);
         assert_eq!(settings.output, music);
+        // And into a folder per artist and album.
+        assert_eq!(settings.layout.folders, Folders::ArtistAlbum);
     }
 
     #[test]

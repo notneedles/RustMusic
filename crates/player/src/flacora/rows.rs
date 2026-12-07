@@ -571,17 +571,27 @@ fn job_row_at(
 
 // ----- The catalog -----
 
-/// The rows of a catalog's result: under the headings of its sections when it has some (a home
-/// feed), then what is in none of them.
+/// The kinds of things a catalog lists, in the order of their filter.
+pub(super) const CATALOG_KINDS: [CatalogKind; 4] = [
+    CatalogKind::Track,
+    CatalogKind::Album,
+    CatalogKind::Playlist,
+    CatalogKind::Artist,
+];
+
+/// The rows of a catalog's result, of one `kind` when there is one: under the headings of its
+/// sections when it has some (a home feed), then what is in none of them.
 pub(super) fn catalog_rows(
     ui: &mut Ui,
     app: &App,
     covers: &mut Covers,
     result: &ResultPage,
+    kind: Option<CatalogKind>,
     actions: &mut Actions,
 ) {
+    let shown = |item: &Item| kind.is_none_or(|kind| item.kind == kind);
     if result.sections.is_empty() {
-        for item in &result.items {
+        for item in result.items.iter().filter(|item| shown(item)) {
             catalog_row(ui, app, covers, 0, item, actions);
         }
         return;
@@ -592,24 +602,33 @@ pub(super) fn catalog_rows(
         .map(|item| (item.url.as_str(), item))
         .collect();
     let mut placed = BTreeSet::new();
+    let mut first = true;
     // An item can be in two sections: the section is part of its row's id.
     for (index, section) in result.sections.iter().enumerate() {
-        ui.add_space(if index == 0 { 4.0 } else { 20.0 });
+        let items: Vec<&Item> = section
+            .urls
+            .iter()
+            .filter_map(|address| by_address.get(address.as_str()).copied())
+            .collect();
+        placed.extend(items.iter().map(|item| item.url.as_str()));
+        // A section with nothing of the kind shown is left out, heading included.
+        if !items.iter().any(|item| shown(item)) {
+            continue;
+        }
+        ui.add_space(if first { 4.0 } else { 20.0 });
+        first = false;
         widgets::section_heading(ui, &section.title, None);
         ui.add_space(4.0);
-        for address in &section.urls {
-            if let Some(item) = by_address.get(address.as_str()) {
-                placed.insert(address.as_str());
-                catalog_row(ui, app, covers, index + 1, item, actions);
-            }
+        for item in items.into_iter().filter(|item| shown(item)) {
+            catalog_row(ui, app, covers, index + 1, item, actions);
         }
     }
     let mut rest = result
         .items
         .iter()
-        .filter(|item| !placed.contains(item.url.as_str()))
+        .filter(|item| !placed.contains(item.url.as_str()) && shown(item))
         .peekable();
-    if rest.peek().is_some() {
+    if rest.peek().is_some() && !first {
         ui.add_space(20.0);
     }
     for item in rest {
@@ -617,8 +636,16 @@ pub(super) fn catalog_rows(
     }
 }
 
-/// A track is selected by a click and downloaded at once by its button; anything else (an
-/// album, a playlist, an artist) is opened by a click.
+#[derive(Clone, Copy)]
+enum CatalogAction {
+    /// Downloads the track of the row.
+    Download,
+    /// Downloads every track of the album or playlist of the row.
+    DownloadAll,
+}
+
+/// A track is selected by a click and downloaded at once by its button. Anything else is
+/// opened by a click; the button of an album or a playlist downloads all of its tracks.
 fn catalog_row(
     ui: &mut Ui,
     app: &App,
@@ -638,7 +665,17 @@ fn catalog_row(
     } else {
         Cow::Owned(format!("{} · {}", item.kind.label(), item.detail))
     };
-    let download = format!("Download {} now", item.title);
+    let (label, action) = match item.kind {
+        CatalogKind::Track => (
+            format!("Download {} now", item.title),
+            Some(CatalogAction::Download),
+        ),
+        CatalogKind::Album | CatalogKind::Playlist => (
+            format!("Download all of {}", item.title),
+            Some(CatalogAction::DownloadAll),
+        ),
+        CatalogKind::Artist => (String::new(), None),
+    };
     let cover = covers.get(
         ui.ctx(),
         app,
@@ -654,7 +691,7 @@ fn catalog_row(
             note_colour: palette.accent_text,
             selected,
             acts_on_click: true,
-            main: track.then_some((Icon::Download, download.as_str(), ())),
+            main: action.map(|action| (Icon::Download, label.as_str(), action)),
             // The arrow of something that opens.
             reserve: if track { 0.0 } else { 26.0 },
             ..Row::new(
@@ -671,20 +708,33 @@ fn catalog_row(
         );
         widgets::paint_icon(ui.painter(), arrow, Icon::Chevron, palette.weak_text);
     }
-    if outcome.action.is_some() {
-        let (address, title) = (item.url.clone(), item.title.clone());
-        actions.app(move |app| app.quick_queue_catalog_track(address, title));
-    } else if outcome.clicked {
-        let address = item.url.clone();
-        if track {
+    let address = || item.url.clone();
+    match outcome.action {
+        Some(CatalogAction::Download) => {
+            let (address, title) = (address(), item.title.clone());
+            actions.app(move |app| app.quick_queue_catalog_track(address, title));
+        }
+        Some(CatalogAction::DownloadAll) => {
+            let (address, title) = (address(), item.title.clone());
+            actions.push(move |state| state.download_collection(address, title));
+        }
+        None if outcome.clicked && track => {
+            let address = address();
             actions.app(move |app| {
                 if !app.catalog.selected.remove(&address) {
                     app.catalog.selected.insert(address);
                 }
             });
-        } else {
-            actions.app(move |app| app.open_catalog(address, true));
         }
+        None if outcome.clicked => {
+            let address = address();
+            // Opening something else gives up an album that was being listed to download it.
+            actions.push(move |state| {
+                state.collecting = None;
+                state.app.open_catalog(address, true);
+            });
+        }
+        None => {}
     }
 }
 

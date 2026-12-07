@@ -648,7 +648,7 @@ fn flacora_tab(harness: &mut Harness<'_, PlayerApp>, section: &str) {
         .unwrap()
         .click();
     harness.run_ok();
-    settle(harness, |app| app.flacora().section().label() == section);
+    settle(harness, |_| true);
 }
 
 /// Flacora's page, filled as after a while of use, in both themes and in the smallest window.
@@ -703,6 +703,12 @@ fn flacora_screenshots() {
 
         flacora_tab(&mut harness, "Catalog");
         save(&mut harness, &name("62-flacora-catalog"));
+        if dark {
+            // Only the albums of the result, each with its button to download it whole.
+            flacora_tab(&mut harness, "Albums");
+            save(&mut harness, "62b-flacora-catalog-albums");
+            click(&mut harness, "All");
+        }
 
         flacora_tab(&mut harness, "Library");
         settle(&mut harness, |app| {

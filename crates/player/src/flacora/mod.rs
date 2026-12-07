@@ -16,7 +16,7 @@ mod parts;
 mod rows;
 mod sections;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -24,7 +24,8 @@ use std::time::{Duration, Instant};
 use eframe::egui::load::SizedTexture;
 use eframe::egui::{self, ColorImage, ScrollArea, TextureHandle, TextureOptions, Ui};
 use flacora::app::{App, Page};
-use flacora::store;
+use flacora::catalog::Kind as CatalogKind;
+use flacora::store::{self, Installed};
 
 use crate::app::PlayerApp;
 use crate::covers::Cover;
@@ -234,6 +235,13 @@ pub struct FlacoraState {
     /// Whether the page was drawn in the last frame.
     visible: bool,
     library_confirm_clear: bool,
+    /// The kind of catalog results shown; all of them when `None`.
+    catalog_kind: Option<CatalogKind>,
+    /// The title of the album or playlist whose tracks the catalog is listing, to queue them
+    /// all once they are known.
+    collecting: Option<String>,
+    /// The extensions whose quality choice was looked at (see [`best_quality_picks`]).
+    quality_seen: BTreeSet<String>,
     /// Files to play in RustMusic, asked for by the page.
     play_files: Vec<PathBuf>,
     /// A download landed since the player last looked.
@@ -295,6 +303,9 @@ impl FlacoraState {
             covers: Covers::default(),
             visible: false,
             library_confirm_clear: false,
+            catalog_kind: None,
+            collecting: None,
+            quality_seen: BTreeSet::new(),
             play_files: Vec::new(),
             music_changed: false,
             preparing,
@@ -333,6 +344,12 @@ impl FlacoraState {
         if let Some((count, date)) = before {
             let (count_now, date_now) = newest(&self.app);
             self.music_changed |= count_now > count || date_now > date;
+        }
+        self.prefer_best_quality();
+        if let Some(title) = &self.collecting
+            && collection_step(&mut self.app, title)
+        {
+            self.collecting = None;
         }
         self.app.tick_notifications(self.clock, &mut tx);
         if self.app.notice.is_some() || self.app.info.is_some() {
@@ -391,6 +408,41 @@ impl FlacoraState {
             self.app.refresh_library_files();
         }
         self.visible = visible;
+    }
+
+    /// Makes the best quality the choice of each extension the user never chose a quality
+    /// for, once per extension: downloads are as good as the service has them unless the user
+    /// says otherwise (the choice shows, and can be changed, where links are pasted and in the
+    /// extension's options).
+    fn prefer_best_quality(&mut self) {
+        if !self.app.loaded {
+            return;
+        }
+        let new: Vec<(String, Vec<(String, usize)>)> = self
+            .app
+            .installed
+            .iter()
+            .filter(|extension| !self.quality_seen.contains(&extension.manifest.id))
+            .map(|extension| {
+                let picks = best_quality_picks(extension, &self.app.settings.options);
+                (extension.manifest.id.clone(), picks)
+            })
+            .collect();
+        for (id, picks) in new {
+            for (option, choice) in picks {
+                self.app.set_pick(&id, &option, choice);
+            }
+            self.quality_seen.insert(id);
+        }
+    }
+
+    /// Downloads every track of an album or a playlist of the catalog: the catalog lists its
+    /// tracks (it opens it, as a click on its row does), and [`collection_step`] queues them
+    /// once they are all known.
+    fn download_collection(&mut self, address: String, title: String) {
+        self.app.open_catalog(address, true);
+        // When the catalog could not start, it says why and there is nothing to wait for.
+        self.collecting = self.app.catalog.busy().then_some(title);
     }
 
     fn select(&mut self, section: Section) {
@@ -462,6 +514,75 @@ impl FlacoraState {
     }
 }
 
+/// The choices to save for an extension so that it downloads the best quality it offers: the
+/// last choice of its `quality` option (extensions list them from the smallest files to the
+/// best), and with it the last choice of a `fallback` option (take the next best when the
+/// best is not there). Nothing when `saved`, the choices already made (by
+/// `<extension>/<option>`), has one for its quality: the user's choice stays.
+fn best_quality_picks(
+    extension: &Installed,
+    saved: &BTreeMap<String, String>,
+) -> Vec<(String, usize)> {
+    let manifest = &extension.manifest;
+    let unset = |key: &str| !saved.contains_key(&format!("{}/{key}", manifest.id));
+    let last = |key: &str| {
+        let option = manifest.options.iter().find(|option| option.key == key)?;
+        Some((key.to_owned(), option.choices.len().checked_sub(1)?))
+    };
+    if !unset("quality") {
+        return Vec::new();
+    }
+    let Some(quality) = last("quality") else {
+        return Vec::new();
+    };
+    let fallback = last("fallback").filter(|_| unset("fallback"));
+    std::iter::once(quality).chain(fallback).collect()
+}
+
+/// Goes on with the download of the album or playlist `title`, which the catalog was asked to
+/// list: asks for the rest of a long list, then queues every track and goes back to where the
+/// user was. Returns whether it is over (also when the catalog failed: it says so itself).
+fn collection_step(app: &mut App, title: &str) -> bool {
+    if app.catalog.busy() {
+        return false;
+    }
+    if app.catalog.error.is_some() {
+        return true;
+    }
+    let Some(result) = &app.catalog.result else {
+        return true;
+    };
+    if result.next.is_some() {
+        app.catalog_more();
+        // Over when the rest could not be asked for.
+        return !app.catalog.busy();
+    }
+    let tracks: Vec<(String, String)> = result
+        .items
+        .iter()
+        .filter(|item| item.kind == CatalogKind::Track)
+        .map(|item| (item.url.clone(), item.title.clone()))
+        .collect();
+    if tracks.is_empty() {
+        app.warn(format!("No tracks were found in \u{201c}{title}\u{201d}."));
+        return true;
+    }
+    let before = app.jobs.len();
+    for (address, name) in tracks {
+        app.quick_queue_catalog_track(address, name);
+    }
+    // When nothing could be queued, the engine's own warning says why.
+    let queued = app.jobs.len() - before;
+    if queued > 0 {
+        let tracks = if queued == 1 { "track" } else { "tracks" };
+        app.success(format!(
+            "Queued {queued} {tracks} of \u{201c}{title}\u{201d} for download"
+        ));
+        app.catalog.back();
+    }
+    true
+}
+
 /// The number of downloads in the history and the date of the newest: both only grow when a
 /// download lands.
 fn newest(app: &App) -> (usize, u64) {
@@ -514,6 +635,116 @@ impl PlayerApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn extension(manifest: serde_json::Value) -> Installed {
+        Installed {
+            manifest: serde_json::from_value(manifest).unwrap(),
+            dir: PathBuf::new(),
+        }
+    }
+
+    #[test]
+    fn the_best_quality_is_chosen_until_the_user_chooses() {
+        let downloader = extension(serde_json::json!({
+            "id": "odskyler", "name": "Odskyler", "version": "1.0.2", "executable": {}, "args": [],
+            "options": [
+                {"key": "quality", "label": "Quality", "default": "lossless", "args": [],
+                 "choices": [{"value": "lossless", "label": "Lossless 16-bit"},
+                             {"value": "hires", "label": "Hi-Res 24-bit"}]},
+                {"key": "fallback", "label": "Hi-Res Fallback", "default": "off", "args": [],
+                 "choices": [{"value": "off", "label": "Off"},
+                             {"value": "cd", "label": "Allow CD FLAC"}]},
+                {"key": "region", "label": "Server", "args": [],
+                 "choices": [{"value": "us", "label": "USA"}, {"value": "eu", "label": "Europe"}]}
+            ]
+        }));
+        let mut saved = BTreeMap::new();
+        // The best quality, and the next best when it is not there; other options are left.
+        assert_eq!(
+            best_quality_picks(&downloader, &saved),
+            [("quality".to_owned(), 1), ("fallback".to_owned(), 1)]
+        );
+        // A fallback the user chose stays.
+        saved.insert("odskyler/fallback".to_owned(), "off".to_owned());
+        assert_eq!(
+            best_quality_picks(&downloader, &saved),
+            [("quality".to_owned(), 1)]
+        );
+        // So does a quality the user chose, with everything else.
+        saved.clear();
+        saved.insert("odskyler/quality".to_owned(), "lossless".to_owned());
+        assert!(best_quality_picks(&downloader, &saved).is_empty());
+
+        // An extension with no quality to choose.
+        let plain = extension(serde_json::json!({
+            "id": "lucida", "name": "Lucida", "version": "1.0.4", "executable": {}, "args": []
+        }));
+        assert!(best_quality_picks(&plain, &BTreeMap::new()).is_empty());
+    }
+
+    #[test]
+    fn an_album_is_queued_whole_once_its_tracks_are_listed() {
+        // An engine that is not connected: nothing runs and nothing goes online.
+        let mut app = App::default();
+        app.installed = vec![extension(serde_json::json!({
+            "id": "lucida", "name": "Lucida", "version": "1.0.4", "kind": "downloader",
+            "hosts": ["tidal.com"], "executable": {}, "args": []
+        }))];
+        let item = |kind: &str, title: &str, id: u32| -> flacora::catalog::Item {
+            serde_json::from_value(serde_json::json!({
+                "kind": kind, "title": title,
+                "url": format!("https://tidal.com/browse/{kind}/{id}"),
+            }))
+            .unwrap()
+        };
+        app.catalog.result = Some(flacora::catalog::ResultPage {
+            title: "Northern Lights".to_owned(),
+            note: String::new(),
+            items: vec![
+                item("track", "Polar Night", 1),
+                item("track", "Glass Harbour", 2),
+                item("artist", "Aurora Fields", 3),
+                item("track", "Snowfield", 4),
+            ],
+            next: None,
+            artwork: None,
+            sections: Vec::new(),
+        });
+
+        assert!(collection_step(&mut app, "Northern Lights"));
+        let queued: Vec<_> = app.jobs.iter().map(|job| job.title.as_deref()).collect();
+        assert_eq!(
+            queued,
+            [
+                Some("Polar Night"),
+                Some("Glass Harbour"),
+                Some("Snowfield")
+            ]
+        );
+        assert_eq!(
+            app.info.as_ref().map(|notice| notice.message.as_str()),
+            Some("Queued 3 tracks of \u{201c}Northern Lights\u{201d} for download")
+        );
+
+        // A list with no track in it queues nothing and says so.
+        let mut app = App::default();
+        app.catalog.result = Some(flacora::catalog::ResultPage {
+            title: "Aurora Fields".to_owned(),
+            note: String::new(),
+            items: vec![item("album", "Northern Lights", 5)],
+            next: None,
+            artwork: None,
+            sections: Vec::new(),
+        });
+        assert!(collection_step(&mut app, "Aurora Fields"));
+        assert!(app.jobs.is_empty());
+        assert!(app.notice.is_some());
+
+        // Nothing listed (the catalog failed and said so): over, with nothing queued.
+        let mut app = App::default();
+        assert!(collection_step(&mut app, "Nothing"));
+        assert!(app.jobs.is_empty());
+    }
 
     #[test]
     fn large_covers_become_small_textures() {

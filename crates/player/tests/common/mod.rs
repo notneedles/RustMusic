@@ -64,9 +64,10 @@ pub fn fill_flacora(app: &mut flacora::app::App, downloads: &Path) {
     let quality = json!([{
         "key": "quality",
         "label": "Quality",
+        "default": "cd",
         "choices": [
-            {"value": "hires", "label": "Hi-Res FLAC (24-bit)"},
-            {"value": "cd", "label": "CD FLAC (16-bit)"}
+            {"value": "cd", "label": "CD FLAC (16-bit)"},
+            {"value": "hires", "label": "Hi-Res FLAC (24-bit)"}
         ],
         "args": []
     }]);

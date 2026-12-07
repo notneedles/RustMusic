@@ -10,6 +10,7 @@ use eframe::egui::{
     vec2,
 };
 use flacora::app::{App, ConfirmAction, LibrarySort, NotificationKind};
+use flacora::catalog::Kind as CatalogKind;
 use flacora::extension_updates::CheckState;
 use flacora::jobs::{Job, Status};
 use flacora::output::{Filename, Folders, Layout as OutputLayout};
@@ -18,8 +19,8 @@ use flacora::store;
 
 use super::parts::{badge, empty_state, intro, note, path_label, plural, setting_row};
 use super::rows::{
-    HistoryView, QUEUE_FILTERS, SORTS, catalog_rows, extension_row, in_filter, job_row,
-    library_row, rows, update_summary,
+    CATALOG_KINDS, HistoryView, QUEUE_FILTERS, SORTS, catalog_rows, extension_row, in_filter,
+    job_row, library_row, rows, update_summary,
 };
 use super::{Actions, FlacoraState, Section, Wanted};
 use crate::bar::PILL_SPACE;
@@ -360,6 +361,9 @@ impl FlacoraState {
             }
             return;
         }
+        // Asking the catalog for something else gives up an album that it was listing to
+        // download it.
+        let mut interrupted = false;
         let mut provider = None;
         let chosen = app
             .chosen_catalog_provider()
@@ -376,6 +380,7 @@ impl FlacoraState {
         });
         if let Some(provider) = provider {
             app.catalog.select_provider(provider);
+            interrupted = true;
         }
         ui.add_space(6.0);
         let mut search = false;
@@ -394,16 +399,25 @@ impl FlacoraState {
         });
         if search {
             app.submit_catalog();
+            interrupted = true;
         } else if home {
             app.toggle_catalog_home();
+            interrupted = true;
         }
         ui.add_space(14.0);
         if app.catalog.busy() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new("Loading catalog…").color(palette.weak_text));
+                let text = match &self.collecting {
+                    Some(title) => {
+                        format!("Listing the tracks of \u{201c}{title}\u{201d} to download them…")
+                    }
+                    None => "Loading catalog…".to_owned(),
+                };
+                ui.label(RichText::new(text).color(palette.weak_text));
                 if ui.button("Cancel").clicked() {
                     app.catalog.cancel();
+                    interrupted = true;
                 }
             });
         }
@@ -417,7 +431,15 @@ impl FlacoraState {
                 app.retry_catalog();
             }
         }
-        let Self { app, covers, .. } = self;
+        if interrupted {
+            self.collecting = None;
+        }
+        let Self {
+            app,
+            covers,
+            catalog_kind,
+            ..
+        } = self;
         let Some(result) = &app.catalog.result else {
             if !app.catalog.busy() && app.catalog.error.is_none() {
                 empty_state(
@@ -427,7 +449,15 @@ impl FlacoraState {
             }
             return;
         };
+        let of_kind = |kind: CatalogKind| result.items.iter().filter(move |item| item.kind == kind);
+        let kinds: Vec<CatalogKind> = CATALOG_KINDS
+            .into_iter()
+            .filter(|kind| of_kind(*kind).next().is_some())
+            .collect();
+        // A kind this result has nothing of is no filter.
+        let kind = catalog_kind.filter(|kind| kinds.contains(kind));
         let selected = app.catalog.selected.len();
+        let tracks = of_kind(CatalogKind::Track).count();
         // The buttons first, from the right: the title takes the room they leave.
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -440,6 +470,18 @@ impl FlacoraState {
                         actions.app(|app| app.catalog.selected.clear());
                     }
                 }
+                let lists_tracks = kind.is_none_or(|kind| kind == CatalogKind::Track);
+                if selected < tracks && lists_tracks && ui.button("Select All Tracks").clicked() {
+                    actions.app(|app| {
+                        let Some(result) = &app.catalog.result else {
+                            return;
+                        };
+                        let tracks = result.items.iter();
+                        let tracks = tracks.filter(|item| item.kind == CatalogKind::Track);
+                        let addresses: Vec<String> = tracks.map(|item| item.url.clone()).collect();
+                        app.catalog.selected.extend(addresses);
+                    });
+                }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     if app.catalog.can_go_back()
                         && widgets::icon_button(
@@ -451,18 +493,37 @@ impl FlacoraState {
                         )
                         .clicked()
                     {
-                        actions.app(|app| app.catalog.back());
+                        actions.push(|state| {
+                            state.collecting = None;
+                            state.app.catalog.back();
+                        });
                     }
                     let title = RichText::new(&result.title).font(font(Weight::Semibold, 17.0));
                     ui.add(Label::new(title).truncate());
                 });
             });
         });
+        // What the result lists, to show one kind of it: the albums among the tracks.
+        if kinds.len() > 1 {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if widgets::chip(ui, "All", kind.is_none()).clicked() {
+                    *catalog_kind = None;
+                }
+                for candidate in &kinds {
+                    if widgets::chip(ui, candidate.plural(), kind == Some(*candidate)).clicked() {
+                        *catalog_kind = Some(*candidate);
+                    }
+                }
+            });
+        }
         if !result.note.is_empty() {
             note(ui, &result.note, palette.weak_text);
         }
         ui.add_space(4.0);
-        rows(ui, |ui| catalog_rows(ui, app, covers, result, actions));
+        rows(ui, |ui| {
+            catalog_rows(ui, app, covers, result, kind, actions);
+        });
         if result.next.is_some() && !app.catalog.busy() {
             ui.add_space(12.0);
             if ui.button("Load More").clicked() {
